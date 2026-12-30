@@ -1,0 +1,17 @@
+[package]
+name = "intersection-derive"
+edition = "2024"
+rust-version = "1.100.0"
+description = "Derive macro for the `Intersection` trait"
+repository = "https://github.com/mullvad/mullvadvpn-app/"
+license = "GPL-3.0-or-later"
+
+[lib]
+proc-macro = true
+
+[dependencies]
+proc-macro2 = "1"
+quote = "1"
+syn = "2"
+
+

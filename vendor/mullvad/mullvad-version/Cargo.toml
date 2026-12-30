@@ -1,0 +1,27 @@
+[package]
+name = "mullvad-version"
+edition = "2024"
+rust-version = "1.100.0"
+description = """
+Computes the Mullvad VPN app product version. This crate is the single source of truth for
+what version string a build should have. This crate is responsible for computing the
+`-dev-$git_hash` suffix as well as transforming the version into semver, Android versionCode
+and other formats.
+"""
+repository = "https://github.com/mullvad/mullvadvpn-app/"
+license = "GPL-3.0-or-later"
+
+[dependencies]
+proptest = { version = "1.12", optional = true }
+regex-lite = "0.1"
+serde = { version = "1.0.204", optional = true }
+
+[dev-dependencies]
+# The self-referential dependency is required for enabling the proptest generators in tests.
+mullvad-version = { path = ".", features = ["arbitrary"] }
+proptest = { version = "1.12" }
+
+[features]
+arbitrary = ["dep:proptest"]
+
+

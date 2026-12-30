@@ -1,0 +1,30 @@
+[package]
+name = "talpid-types"
+edition = "2024"
+rust-version = "1.100.0"
+description = "Common base structures for talpid"
+repository = "https://github.com/mullvad/mullvadvpn-app/"
+license = "GPL-3.0-or-later"
+
+[dependencies]
+base64 = "0.22.0"
+ipnetwork = { version = "0.21.1", features = ["serde"] }
+itertools = { version = "0.14" }
+safelog = { version = "0.8.2", features = ["serde"] }
+serde = { version = "1.0.204", features = ["derive"] }
+shadowsocks-crypto = { version = "0.8.0", features = ["v1-stream"] }
+thiserror = { version = "2.0" }
+vec1 = { version = "1.12", features = ["serde"] }
+x25519-dalek = { version = "3.0.0", features = ["getrandom", "static_secrets", "zeroize"] }
+zeroize = { version = "1.8.2", features = ["derive"] }
+
+[dev-dependencies]
+insta = { version = "1.42", features = ["yaml"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+jnix = { version = "0.5.1", features = ["derive"] }
+
+[features]
+custom-vpn = []
+
+
