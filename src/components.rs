@@ -1,0 +1,417 @@
+//! Mullvad-styled widgets built directly on GPUI `div`s (no external widget
+//! library). Every interactive widget takes a handler closure over the root
+//! app entity.
+
+use gpui::{
+    Animation, AnimationExt, AnyElement, App, Context, Div, FontWeight, InteractiveElement,
+    IntoElement, MouseButton, ParentElement, Pixels, Styled, Window, div, ease_in_out, px, rgb,
+    svg,
+};
+
+use crate::app::{MullvadApp, Screen};
+use crate::theme::*;
+
+pub type Handler = Box<dyn Fn(&mut MullvadApp, &mut Window, &mut Context<MullvadApp>) + 'static>;
+
+pub fn handler<F>(f: F) -> Handler
+where
+    F: Fn(&mut MullvadApp, &mut Window, &mut Context<MullvadApp>) + 'static,
+{
+    Box::new(f)
+}
+
+/// Monochrome SVG icon tinted with `color` (GPUI svg elements use the
+/// element's text color as a mask fill).
+pub fn icon(name: &str, size: Pixels) -> gpui::Svg {
+    svg()
+        .path(format!("icons/{name}.svg"))
+        .size(size)
+        .text_color(rgb(WHITE))
+}
+
+pub fn icon_btn(
+    cx: &mut Context<MullvadApp>,
+    name: &str,
+    size: Pixels,
+    on_click: Handler,
+) -> AnyElement {
+    div()
+        .id(name.to_string())
+        .size(px(32.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(icon(name, size))
+        .hover(|s| s.opacity(0.75))
+        .on_mouse_up(
+            MouseButton::Left,
+            cx.listener(move |this, _, w, cx| on_click(this, w, cx)),
+        )
+        .into_any_element()
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum BtnKind {
+    Primary,
+    Action,
+    Ghost,
+    Danger,
+    Green,
+}
+
+pub fn button(
+    cx: &mut Context<MullvadApp>,
+    id: &str,
+    label: &str,
+    kind: BtnKind,
+    enabled: bool,
+    on_click: Handler,
+) -> AnyElement {
+    let (bg, hover_bg, fg) = match kind {
+        BtnKind::Primary => (BLUE_80, BLUE_60, WHITE),
+        BtnKind::Action => (BLUE, BLUE_40, WHITE),
+        BtnKind::Ghost => (BLUE_10, BLUE_20, WHITE),
+        BtnKind::Danger => (RED_80, RED, WHITE),
+        BtnKind::Green => (GREEN_80, GREEN, WHITE),
+    };
+    let mut el = div()
+        .id(id.to_string())
+        .w_full()
+        .h(px(46.))
+        .rounded(px(4.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(px(16.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(rgb(fg))
+        .bg(rgb(bg));
+    if enabled {
+        el = el
+            .cursor_pointer()
+            .hover(move |s| s.bg(rgb(hover_bg)))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(move |this, _, w, cx| on_click(this, w, cx)),
+            );
+    } else {
+        el = el.opacity(0.45);
+    }
+    el.child(label.to_string()).into_any_element()
+}
+
+pub fn switch(
+    cx: &mut Context<MullvadApp>,
+    id: &str,
+    checked: bool,
+    enabled: bool,
+    on_toggle: Handler,
+) -> AnyElement {
+    let track = if checked { GREEN } else { 0x4A5A6E };
+    let mut knob_row = div().w_full().flex().items_center().px(px(2.)).child(
+        div()
+            .size(px(20.))
+            .rounded_full()
+            .bg(rgb(WHITE))
+            .shadow_md(),
+    );
+    knob_row = if checked {
+        knob_row.justify_end()
+    } else {
+        knob_row.justify_start()
+    };
+    let mut el = div()
+        .id(id.to_string())
+        .w(px(48.))
+        .h(px(26.))
+        .rounded_full()
+        .flex()
+        .items_center()
+        .bg(rgb(track))
+        .child(knob_row);
+    if enabled {
+        el = el.cursor_pointer().on_mouse_up(
+            MouseButton::Left,
+            cx.listener(move |this, _, w, cx| on_toggle(this, w, cx)),
+        );
+    } else {
+        el = el.opacity(0.4);
+    }
+    el.into_any_element()
+}
+
+pub fn divider() -> Div {
+    div().w_full().h(px(1.)).bg(divider_color())
+}
+
+pub fn section_title(text: &str) -> Div {
+    div()
+        .pt(px(20.))
+        .pb(px(8.))
+        .text_size(px(17.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(rgb(WHITE))
+        .child(text.to_string())
+}
+
+pub fn body_text(text: impl Into<String>) -> Div {
+    div()
+        .text_size(px(14.))
+        .line_height(px(20.))
+        .text_color(rgb(CHALK))
+        .child(text.into())
+}
+
+pub fn small_text(text: impl Into<String>) -> Div {
+    div()
+        .text_size(px(12.))
+        .line_height(px(16.))
+        .text_color(text_secondary())
+        .child(text.into())
+}
+
+/// A full-width settings row: title (+ optional subtitle) on the left,
+/// accessory widget (switch, chevron, value text) on the right.
+pub fn setting_row(
+    left: Div,
+    right: impl IntoElement,
+    on_click: Option<Handler>,
+    cx: &mut Context<MullvadApp>,
+) -> Div {
+    let mut row = div()
+        .w_full()
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap(px(12.))
+        .py(px(12.))
+        .px(px(16.))
+        .child(div().flex_1().min_w(px(0.)).child(left))
+        .child(div().flex().items_center().gap(px(6.)).child(right));
+    if let Some(h) = on_click {
+        row = row
+            .cursor_pointer()
+            .hover(|s| s.bg(a(WHITE, 0.04)))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(move |this, _, w, cx| h(this, w, cx)),
+            );
+    }
+    row
+}
+
+pub fn row_label(title: &str, subtitle: Option<String>) -> Div {
+    let mut col = div()
+        .flex()
+        .flex_col()
+        .gap(px(2.))
+        .text_size(px(15.))
+        .text_color(rgb(WHITE))
+        .child(title.to_string());
+    if let Some(sub) = subtitle {
+        col = col.child(small_text(sub));
+    }
+    col
+}
+
+pub fn nav_row(
+    cx: &mut Context<MullvadApp>,
+    id: &str,
+    title: &str,
+    subtitle: Option<String>,
+    right_text: Option<String>,
+    target: Screen,
+) -> Div {
+    let right: Div = div()
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .child(match right_text {
+            Some(t) => div()
+                .text_size(px(14.))
+                .text_color(text_secondary())
+                .child(t),
+            None => div(),
+        })
+        .child(icon("icon-chevron-right", px(18.)).text_color(text_secondary()));
+    let _ = id;
+    setting_row(
+        row_label(title, subtitle),
+        right,
+        Some(handler(move |this, _, cx| {
+            this.navigate(target.clone(), cx)
+        })),
+        cx,
+    )
+}
+
+pub fn toggle_row(
+    cx: &mut Context<MullvadApp>,
+    id: &str,
+    title: &str,
+    subtitle: Option<String>,
+    checked: bool,
+    enabled: bool,
+    on_toggle: Handler,
+) -> Div {
+    let switch_el = switch(cx, id, checked, enabled, on_toggle);
+    setting_row(row_label(title, subtitle), switch_el, None, cx)
+}
+
+pub fn radio_row(
+    cx: &mut Context<MullvadApp>,
+    id: &str,
+    title: &str,
+    subtitle: Option<String>,
+    selected: bool,
+    on_click: Handler,
+) -> Div {
+    let dot = div()
+        .size(px(22.))
+        .rounded_full()
+        .border_1()
+        .border_color(rgb(if selected { CHALK } else { 0x8CA0B5 }))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(if selected {
+            div().size(px(12.)).rounded_full().bg(rgb(CHALK))
+        } else {
+            div().size(px(12.))
+        });
+    let _ = id;
+    setting_row(row_label(title, subtitle), dot, Some(on_click), cx)
+}
+
+pub fn chip(
+    cx: &mut Context<MullvadApp>,
+    id: &str,
+    label: &str,
+    selected: bool,
+    on_click: Handler,
+) -> AnyElement {
+    div()
+        .id(id.to_string())
+        .px(px(10.))
+        .py(px(5.))
+        .rounded_full()
+        .border_1()
+        .border_color(if selected { gpui::Hsla::from(rgb(CHALK)) } else { a(WHITE, 0.35) })
+        .bg(if selected { rgb(BLUE_60) } else { rgb(BLUE_10) })
+        .text_size(px(13.))
+        .text_color(rgb(WHITE))
+        .cursor_pointer()
+        .child(label.to_string())
+        .on_mouse_up(
+            MouseButton::Left,
+            cx.listener(move |this, _, w, cx| on_click(this, w, cx)),
+        )
+        .into_any_element()
+}
+
+pub fn card(children: Vec<AnyElement>) -> Div {
+    div()
+        .w_full()
+        .rounded(px(8.))
+        .bg(a(BLUE_10, 0.9))
+        .flex()
+        .flex_col()
+        .children(children)
+}
+
+pub fn info_banner(text: &str, kind: &str) -> Div {
+    let (bg, icon_name) = match kind {
+        "error" => (RED_40, "icon-alert-circle"),
+        "warning" => (FUR, "icon-alert-circle"),
+        _ => (BLUE_40, "icon-info-circle"),
+    };
+    div()
+        .w_full()
+        .rounded(px(6.))
+        .bg(rgb(bg))
+        .px(px(12.))
+        .py(px(10.))
+        .flex()
+        .flex_row()
+        .gap(px(10.))
+        .items_start()
+        .child(icon(icon_name, px(20.)).text_color(rgb(WHITE)))
+        .child(
+            div()
+                .flex_1()
+                .text_size(px(13.))
+                .line_height(px(18.))
+                .text_color(rgb(WHITE))
+                .child(text.to_string()),
+        )
+}
+
+pub fn spinner(size: Pixels) -> gpui::Svg {
+    icon("icon-reconnect", size).text_color(rgb(WHITE))
+}
+
+pub fn pulsing_text(text: &str) -> AnyElement {
+    div()
+        .with_animation(
+            "pulse-text",
+            Animation::new(std::time::Duration::from_millis(900)).repeat(),
+            |el, delta| el.opacity(0.35 + 0.65 * ease_in_out(delta)),
+        )
+        .child(text.to_string())
+        .into_any_element()
+}
+
+/// Screen chrome used by the Electron app: colored header with back button
+/// (when not at root), title, and optional right-side action.
+pub fn screen_header(
+    cx: &mut Context<MullvadApp>,
+    title: &str,
+    show_back: bool,
+    back_target: Option<Screen>,
+    right: Option<Div>,
+) -> Div {
+    let mut left = div().flex().items_center().gap(px(4.)).min_w(px(40.));
+    if show_back {
+        left = left.child(icon_btn(
+            cx,
+            "icon-chevron-left",
+            px(26.),
+            handler(|this, _, cx| {
+                this.go_back(cx);
+            }),
+        ));
+    }
+    let mut row = div()
+        .w_full()
+        .h(px(HEADER_H))
+        .flex()
+        .items_center()
+        .justify_between()
+        .px(px(8.))
+        .bg(rgb(BLUE))
+        .child(left)
+        .child(
+            div()
+                .flex_1()
+                .text_center()
+                .text_size(px(17.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(WHITE))
+                .child(title.to_string()),
+        );
+    if let Some(target) = back_target {
+        let _ = target; // back always uses history; target kept for call-site clarity
+    }
+    row = row.child(
+        div()
+            .min_w(px(40.))
+            .flex()
+            .justify_end()
+            .children(right.into_iter()),
+    );
+    row
+}
+
+#[allow(unused)]
+fn _unused(_: &App) {}

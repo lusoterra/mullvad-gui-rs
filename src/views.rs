@@ -1,0 +1,1707 @@
+//! Core screens (launch, login, main, location selection, account) as
+//! inherent methods on `MullvadApp`. Settings screens are in `settings_views.rs`.
+
+use std::collections::HashSet;
+
+use gpui::{
+    AnyElement, ClipboardItem, Context, Div, FontWeight, InteractiveElement, IntoElement,
+    MouseButton, ParentElement, Pixels, StatefulInteractiveElement, Styled, div, img, px,
+    rgb, svg,
+};
+use mullvad_types::constraints::Constraint;
+use mullvad_types::relay_constraints::{
+    GeographicLocationConstraint, LocationConstraint, Ownership, Providers,
+};
+use mullvad_types::states::TunnelState;
+
+use crate::app::{MullvadApp, Screen};
+use crate::components::*;
+use crate::daemon::DaemonCmd;
+use crate::map::{CityMarker, MarkerKind, marker_overlay};
+use crate::theme::*;
+
+pub fn fmt_date(ts: &chrono::DateTime<chrono::Utc>) -> String {
+    ts.format("%Y-%m-%d").to_string()
+}
+
+pub fn fmt_duration(secs: u64) -> String {
+    let days = secs / 86400;
+    let hours = (secs % 86400) / 3600;
+    let mins = (secs % 3600) / 60;
+    if days > 0 {
+        format!("{days} days, {hours} hours")
+    } else if hours > 0 {
+        format!("{hours} hours, {mins} minutes")
+    } else {
+        format!("{mins} minutes")
+    }
+}
+
+impl MullvadApp {
+    pub fn render_screen(&mut self, cx: &mut Context<Self>) -> Div {
+        match self.screen.clone() {
+            Screen::Launch => self.launch_view(cx),
+            Screen::Login => self.login_view(cx),
+            Screen::TooManyDevices => self.too_many_devices_view(cx),
+            Screen::DeviceRevoked => self.device_revoked_view(cx),
+            Screen::Main => self.main_view(cx),
+            Screen::SelectLocation => self.select_location_view(cx),
+            Screen::LocationFilter => self.location_filter_view(cx),
+            Screen::Account => self.account_view(cx),
+            Screen::Expired => self.expired_view(cx),
+            Screen::RedeemVoucher => self.redeem_voucher_view(cx),
+            Screen::VoucherSuccess => self.voucher_success_view(cx),
+            Screen::TimeAdded => self.voucher_success_view(cx),
+            Screen::SetupFinished => self.setup_finished_view(cx),
+            Screen::Settings => self.settings_hub_view(cx),
+            Screen::InterfaceSettings => self.interface_settings_view(cx),
+            Screen::Language => self.language_view(cx),
+            Screen::VpnSettings => self.vpn_settings_view(cx),
+            Screen::MultihopSettings => self.multihop_settings_view(cx),
+            Screen::DaitaSettings => self.daita_settings_view(cx),
+            Screen::AntiCensorship => self.anti_censorship_view(cx),
+            Screen::WireguardPort => self.port_picker_view(cx, "WireGuard port"),
+            Screen::Udp2Tcp => self.port_picker_view(cx, "UDP over TCP"),
+            Screen::Shadowsocks => self.port_picker_view(cx, "Shadowsocks"),
+            Screen::Lwo => self.port_picker_view(cx, "Lightweight WireGuard obfuscation"),
+            Screen::KillSwitch => self.kill_switch_view(cx),
+            Screen::SplitTunneling => self.split_tunneling_view(cx),
+            Screen::ApiAccessMethods => self.api_access_methods_view(cx),
+            Screen::EditApiAccessMethod => self.edit_api_access_view(cx),
+            Screen::ManageDevices => self.manage_devices_view(cx),
+            Screen::AppInfo => self.app_info_view(cx),
+            Screen::Changelog => self.changelog_view(cx),
+            Screen::AppUpgrade => self.app_upgrade_view(cx),
+            Screen::SettingsImport => self.settings_import_view(cx),
+            Screen::SettingsTextImport => self.settings_text_import_view(cx),
+            Screen::Support => self.support_view(cx),
+            Screen::ProblemReport => self.problem_report_view(cx),
+            Screen::Debug => self.debug_view(cx),
+            Screen::MigratedSettings => self.migrated_settings_view(cx),
+        }
+    }
+
+    /// Scrollable page body used by most screens.
+    pub fn page(&self, children: Vec<AnyElement>) -> AnyElement {
+        let mut col = div()
+            .id("page-scroll")
+            .flex_1()
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll);
+        col = col.child(
+            div()
+                .flex()
+                .flex_col()
+                .px(px(16.))
+                .pt(px(8.))
+                .pb(px(24.))
+                .gap(px(4.))
+                .children(children),
+        );
+        col.into_any_element()
+    }
+
+    pub fn banner_view(&self) -> Option<Div> {
+        self.banner
+            .as_ref()
+            .map(|(msg, kind)| info_banner(msg, kind))
+    }
+
+    pub fn with_banner(&self, mut children: Vec<AnyElement>) -> Vec<AnyElement> {
+        if let Some(b) = self.banner_view() {
+            children.insert(0, b.into_any_element());
+        }
+        children
+    }
+
+    fn logo(&self, size: Pixels) -> Div {
+        div()
+            .size(size)
+            .child(img("images/logo-icon.svg").size_full())
+    }
+
+    // ---------- Launch ----------
+
+    pub fn launch_view(&mut self, cx: &mut Context<Self>) -> Div {
+        let mut children = vec![
+            (div()
+                .pt(px(90.))
+                .flex()
+                .justify_center()
+                .child(self.logo(px(96.))))
+            .into_any_element(),
+            (div()
+                .pt(px(16.))
+                .flex()
+                .justify_center()
+                .child(spinner(px(28.))))
+            .into_any_element(),
+        ];
+        if !self.daemon_connected {
+            children.push(
+                div()
+                    .px(px(24.))
+                    .pt(px(16.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.))
+                    .children(self.with_banner(vec![
+                        (body_text(self.daemon_status.clone())).into_any_element(),
+                        (small_text(
+                            "Make sure the Mullvad daemon service is running, for example with \
+                             `systemctl status mullvad-daemon`. This window reconnects automatically \
+                             when the daemon becomes available.",
+                        )).into_any_element(),
+                        (button(
+                            cx,
+                            "launch-retry",
+                            "Go to login screen",
+                            BtnKind::Ghost,
+                            true,
+                            handler(|this, _, cx| {
+                                this.replace_screen(Screen::Login, cx);
+                            }),
+                        )).into_any_element(),
+                    ])).into_any_element(),
+    );
+        } else {
+            children.push(
+                div()
+                    .flex()
+                    .justify_center()
+                    .pt(px(16.))
+                    .child(small_text("Connecting to the Mullvad daemon…"))
+                    .into_any_element(),
+            );
+        }
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(rgb(DARK_BLUE))
+            .children(children)
+    }
+
+    // ---------- Login ----------
+
+    pub fn login_view(&mut self, cx: &mut Context<Self>) -> Div {
+        let mut children: Vec<AnyElement> = vec![
+            (div()
+                .flex()
+                .justify_center()
+                .pt(px(40.))
+                .pb(px(8.))
+                .child(self.logo(px(72.))))
+            .into_any_element(),
+            (div().flex().justify_center().pb(px(20.)).child(
+                div()
+                    .text_size(px(20.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(WHITE))
+                    .child("Log in to Mullvad"),
+            ))
+            .into_any_element(),
+        ];
+        children.extend(self.with_banner(Vec::new()));
+        children.push(
+            body_text(
+                "Enter your account number to log in. It is 16 characters long and can be found \
+             on the Mullvad account page.",
+            )
+            .into_any_element(),
+        );
+        children.push(div().h(px(8.)).into_any_element());
+        children.push(self.login_input.clone().into_any_element());
+        if !self.account_history.is_empty() {
+            children.push(div().h(px(8.)).into_any_element());
+            children.push(section_title("Account history").into_any_element());
+            for acc in self
+                .account_history
+                .iter()
+                .rev()
+                .take(5)
+                .cloned()
+                .collect::<Vec<_>>()
+            {
+                let acc_clone = acc.clone();
+                children.push(
+                    div()
+                        .id(format!("hist-{acc}"))
+                        .py(px(8.))
+                        .px(px(4.))
+                        .text_size(px(14.))
+                        .text_color(rgb(CHALK))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(a(WHITE, 0.05)))
+                        .child(acc)
+                        .on_mouse_up(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, _, cx| {
+                                this.login_input
+                                    .update(cx, |i, cx| i.set_content(&acc_clone, cx));
+                                cx.notify();
+                            }),
+                        )
+                        .into_any_element(),
+                );
+            }
+        }
+        children.push(div().h(px(16.)).into_any_element());
+        children.push(
+            button(
+                cx,
+                "login-btn",
+                if self.busy { "Logging in…" } else { "Log in" },
+                BtnKind::Primary,
+                !self.busy,
+                handler(|this, _, cx| {
+                    let text = this.input_text(&this.login_input.clone(), cx);
+                    let text = text.trim().to_string();
+                    if text.chars().count() < 10 {
+                        this.set_banner(
+                        "The account number looks too short. Account numbers are 16 characters.",
+                        "warning",
+                    );
+                        cx.notify();
+                        return;
+                    }
+                    this.busy = true;
+                    this.send(DaemonCmd::Login(text));
+                    cx.notify();
+                }),
+            )
+            .into_any_element(),
+        );
+        children.push(div().h(px(10.)).into_any_element());
+        children.push(
+            button(
+                cx,
+                "create-account-btn",
+                "Create new account",
+                BtnKind::Ghost,
+                !self.busy,
+                handler(|this, _, cx| {
+                    this.busy = true;
+                    this.send(DaemonCmd::CreateAccount);
+                    cx.notify();
+                }),
+            )
+            .into_any_element(),
+        );
+        if !self.account_history.is_empty() {
+            children.push(div().h(px(8.)).into_any_element());
+            children.push(
+                div()
+                    .id("clear-history")
+                    .flex()
+                    .justify_center()
+                    .py(px(8.))
+                    .text_size(px(13.))
+                    .text_color(text_secondary())
+                    .cursor_pointer()
+                    .child("Clear account history")
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.account_history.clear();
+                            this.send(DaemonCmd::ClearAccountHistory);
+                            cx.notify();
+                        }),
+                    )
+                    .into_any_element(),
+            );
+        }
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(rgb(DARK_BLUE))
+            .child(self.page(children))
+    }
+
+    pub fn too_many_devices_view(&mut self, cx: &mut Context<Self>) -> Div {
+        let children = vec![
+            (div()
+                .pt(px(32.))
+                .flex()
+                .justify_center()
+                .child(self.logo(px(64.))))
+            .into_any_element(),
+            (section_title("Too many devices")).into_any_element(),
+            (body_text(
+                "Your account already has the maximum of five devices. Log in to your account \
+                 page and remove a device you no longer use, then try again.",
+            ))
+            .into_any_element(),
+            (div().h(px(12.))).into_any_element(),
+            (button(
+                cx,
+                "open-account-page",
+                "Open account page",
+                BtnKind::Primary,
+                true,
+                handler(|_, _, _| {
+                    crate::linux::open_url("https://mullvad.net/en/account");
+                }),
+            ))
+            .into_any_element(),
+            (div().h(px(10.))).into_any_element(),
+            (button(
+                cx,
+                "too-many-back",
+                "Back to login",
+                BtnKind::Ghost,
+                true,
+                handler(|this, _, cx| this.replace_screen(Screen::Login, cx)),
+            ))
+            .into_any_element(),
+        ];
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(rgb(DARK_BLUE))
+            .child(self.page(children))
+    }
+
+    pub fn device_revoked_view(&mut self, cx: &mut Context<Self>) -> Div {
+        let children = vec![
+            (div()
+                .pt(px(32.))
+                .flex()
+                .justify_center()
+                .child(self.logo(px(64.))))
+            .into_any_element(),
+            (section_title("Device revoked")).into_any_element(),
+            (body_text(
+                "This device was revoked and can no longer log in to your account. If you \
+                 did not expect this, log in to the account page and add this device again.",
+            ))
+            .into_any_element(),
+            (div().h(px(12.))).into_any_element(),
+            (button(
+                cx,
+                "revoked-open-account",
+                "Open account page",
+                BtnKind::Primary,
+                true,
+                handler(|_, _, _| {
+                    crate::linux::open_url("https://mullvad.net/en/account");
+                }),
+            ))
+            .into_any_element(),
+            (div().h(px(10.))).into_any_element(),
+            (button(
+                cx,
+                "revoked-back",
+                "Back to login",
+                BtnKind::Ghost,
+                true,
+                handler(|this, _, cx| this.replace_screen(Screen::Login, cx)),
+            ))
+            .into_any_element(),
+        ];
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(rgb(DARK_BLUE))
+            .child(self.page(children))
+    }
+
+    // ---------- Main ----------
+
+    fn map_markers(&self) -> Vec<CityMarker> {
+        let mut markers = Vec::new();
+        let Some(list) = &self.relay_list else {
+            return markers;
+        };
+        for country in &list.countries {
+            for city in &country.cities {
+                markers.push(CityMarker {
+                    lat: city.latitude,
+                    lon: city.longitude,
+                    kind: MarkerKind::City,
+                });
+            }
+        }
+        // Selected location highlight.
+        let selected: Vec<(f64, f64)> = match self.relay_constraints().map(|c| &c.location) {
+            Some(Constraint::Only(
+                mullvad_types::relay_constraints::LocationConstraint::Location(
+                    GeographicLocationConstraint::City(cc, ci),
+                ),
+            )) => self
+                .relay_list
+                .as_ref()
+                .and_then(|l| {
+                    l.countries
+                        .iter()
+                        .find(|c| c.code.as_str() == cc.as_str())
+                        .and_then(|c| {
+                            c.cities
+                                .iter()
+                                .find(|city| city.code.as_str() == ci.as_str())
+                        })
+                })
+                .map(|city| vec![(city.latitude, city.longitude)])
+                .unwrap_or_default(),
+            Some(Constraint::Only(
+                mullvad_types::relay_constraints::LocationConstraint::Location(
+                    GeographicLocationConstraint::Country(cc),
+                ),
+            )) => self
+                .relay_list
+                .as_ref()
+                .and_then(|l| l.countries.iter().find(|c| c.code.as_str() == cc.as_str()))
+                .map(|c| {
+                    c.cities
+                        .iter()
+                        .map(|city| (city.latitude, city.longitude))
+                        .collect()
+                })
+                .unwrap_or_default(),
+            Some(Constraint::Only(
+                mullvad_types::relay_constraints::LocationConstraint::Location(
+                    GeographicLocationConstraint::Hostname(cc, ci, _),
+                ),
+            )) => self
+                .relay_list
+                .as_ref()
+                .and_then(|l| {
+                    l.countries
+                        .iter()
+                        .find(|c| c.code.as_str() == cc.as_str())
+                        .and_then(|c| {
+                            c.cities
+                                .iter()
+                                .find(|city| city.code.as_str() == ci.as_str())
+                        })
+                })
+                .map(|city| vec![(city.latitude, city.longitude)])
+                .unwrap_or_default(),
+            Some(Constraint::Only(
+                mullvad_types::relay_constraints::LocationConstraint::CustomList { list_id },
+            )) => self
+                .settings
+                .as_ref()
+                .and_then(|s| {
+                    s.custom_lists.iter().find(|l| l.id() == *list_id).map(|l| {
+                        l.locations
+                            .iter()
+                            .filter_map(|loc| match loc {
+                                GeographicLocationConstraint::City(cc2, ci2) => self
+                                    .relay_list
+                                    .as_ref()
+                                    .and_then(|rl| {
+                                        rl.countries
+                                            .iter()
+                                            .find(|c| c.code.as_str() == cc2.as_str())
+                                            .and_then(|c| {
+                                                c.cities
+                                                    .iter()
+                                                    .find(|city| city.code.as_str() == ci2.as_str())
+                                            })
+                                    })
+                                    .map(|city| (city.latitude, city.longitude)),
+                                _ => None,
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                })
+                .unwrap_or_default(),
+            _ => Vec::new(),
+        };
+        for (lat, lon) in selected {
+            markers.push(CityMarker {
+                lat,
+                lon,
+                kind: MarkerKind::Selected,
+            });
+        }
+        // Current endpoint.
+        if let Some(ts) = &self.tunnel_state
+            && let Some(loc) = ts.get_location()
+            && (ts.is_connected() || ts.is_connecting())
+        {
+            markers.push(CityMarker {
+                lat: loc.latitude,
+                lon: loc.longitude,
+                kind: MarkerKind::Current,
+            });
+        }
+        markers
+    }
+
+    pub fn main_view(&mut self, cx: &mut Context<Self>) -> Div {
+        let header = div()
+            .w_full()
+            .h(px(HEADER_H))
+            .flex()
+            .items_center()
+            .justify_between()
+            .px(px(8.))
+            .bg(rgb(BLUE))
+            .child(icon_btn(
+                cx,
+                "icon-account-circle",
+                px(26.),
+                handler(|this, _, cx| {
+                    this.navigate(Screen::Account, cx);
+                }),
+            ))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(img("images/logo-icon.svg").size(px(30.)))
+                    .child(
+                        div()
+                            .text_size(px(18.))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(WHITE))
+                            .child("MULLVAD"),
+                    ),
+            )
+            .child(icon_btn(
+                cx,
+                "icon-settings-filled",
+                px(26.),
+                handler(|this, _, cx| {
+                    this.navigate(Screen::Settings, cx);
+                }),
+            ));
+
+        let elapsed = self.started_at.elapsed().as_millis() as f32;
+        let pulse = ((elapsed % 1600.0) / 1600.0) * std::f32::consts::TAU.sin().abs();
+        let markers = self.map_markers();
+        let map = div()
+            .w_full()
+            .h(px(168.))
+            .bg(rgb(SPACE))
+            .relative()
+            .child(img("images/world.png").w_full().h_full())
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .child(marker_overlay(markers, pulse)),
+            );
+
+        let (status_text, status_color, location_text) = match &self.tunnel_state {
+            Some(TunnelState::Connected { endpoint, .. }) => (
+                "Secured".to_string(),
+                GREEN,
+                format!("{}\n{}", self.selected_location_label(), endpoint),
+            ),
+            Some(TunnelState::Connecting { endpoint, .. }) => (
+                "Connecting…".to_string(),
+                YELLOW,
+                format!("{}\n{}", self.selected_location_label(), endpoint),
+            ),
+            Some(TunnelState::Disconnecting(_)) => ("Disconnecting…".into(), CHALK, String::new()),
+            Some(TunnelState::Error(_)) => ("Error".into(), RED, String::new()),
+            Some(TunnelState::Disconnected { locked_down, .. }) => {
+                if *locked_down {
+                    (
+                        "Unsecured - locked down".into(),
+                        RED,
+                        "All traffic is blocked by lockdown mode".into(),
+                    )
+                } else {
+                    ("Unsecured".into(), NEW_RED, String::new())
+                }
+            }
+            None => ("Unsecured".into(), NEW_RED, String::new()),
+        };
+
+        let connected = self
+            .tunnel_state
+            .as_ref()
+            .is_some_and(|s| s.is_connected() || s.is_connecting());
+
+        let mut panel_children: Vec<Div> = vec![div()
+            .text_size(px(24.))
+            .font_weight(FontWeight::BOLD)
+            .text_color(rgb(status_color))
+            .child(status_text)];
+        if !location_text.is_empty() {
+            panel_children.push(
+                div()
+                    .text_size(px(14.))
+                    .line_height(px(19.))
+                    .text_color(rgb(CHALK))
+                    .child(location_text),
+            );
+        }
+        if let Some(indicators) = &self.feature_indicators
+            && !indicators.is_empty()
+            && connected
+        {
+            panel_children.push(
+                div()
+                    .text_size(px(12.))
+                    .text_color(text_secondary())
+                    .child(format!("Active features: {indicators}")),
+            );
+        }
+        if let Some(ts) = &self.tunnel_state
+            && let Some(loc) = ts.get_location()
+            && (loc.ipv4.is_some() || loc.ipv6.is_some())
+        {
+            let ip_text = match (loc.ipv4, loc.ipv6) {
+                (Some(v4), Some(v6)) => format!("IP: {v4} / {v6}"),
+                (Some(v4), None) => format!("IP: {v4}"),
+                (None, Some(v6)) => format!("IP: {v6}"),
+                (None, None) => String::new(),
+            };
+            if !ip_text.is_empty() {
+                panel_children.push(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(text_secondary())
+                        .child(ip_text),
+                );
+            }
+        }
+        if let Some(b) = self.banner_view() {
+            panel_children.push(b);
+        }
+
+        let panel = div()
+            .flex_1()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .px(px(16.))
+            .pt(px(14.))
+            .pb(px(12.))
+            .children(panel_children);
+
+        let select_label = self.selected_location_label();
+        let actions = div()
+            .flex()
+            .flex_row()
+            .gap(px(10.))
+            .px(px(16.))
+            .pb(px(10.))
+            .child(div().flex_1().child(button(
+                cx,
+                "select-location-btn",
+                &format!("Location: {select_label}"),
+                BtnKind::Primary,
+                true,
+                handler(|this, _, cx| {
+                    this.picking_entry = false;
+                    this.navigate(Screen::SelectLocation, cx);
+                }),
+            )))
+            .child(icon_btn(
+                cx,
+                "icon-reconnect",
+                px(24.),
+                handler(|this, _, cx| {
+                    this.reconnect(cx);
+                }),
+            ));
+        let _ = svg;
+
+        let connect_btn = if connected {
+            button(
+                cx,
+                "disconnect-btn",
+                "Disconnect",
+                BtnKind::Danger,
+                true,
+                handler(|this, _, cx| this.disconnect(cx)),
+            )
+        } else {
+            button(
+                cx,
+                "connect-btn",
+                if self.busy {
+                    "Connecting…"
+                } else {
+                    "Connect"
+                },
+                BtnKind::Green,
+                true,
+                handler(|this, _, cx| this.connect(cx)),
+            )
+        };
+
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(rgb(DARK_BLUE))
+            .child(header)
+            .child(map)
+            .child(panel)
+            .child(actions)
+            .child(div().px(px(16.)).pb(px(20.)).child(connect_btn))
+    }
+
+    // ---------- Location selection ----------
+
+    fn current_location_constraint(&self) -> Option<LocationConstraint> {
+        self.relay_constraints().and_then(|c| match &c.location {
+            Constraint::Only(l) => Some(l.clone()),
+            Constraint::Any => None,
+        })
+    }
+
+    fn is_selected(&self, loc: &LocationConstraint) -> bool {
+        self.current_location_constraint().as_ref() == Some(loc)
+    }
+
+    pub fn select_location_view(&mut self, cx: &mut Context<Self>) -> Div {
+        let search = self
+            .input_text(&self.location_search_input, cx)
+            .to_lowercase();
+        let editing_list = self.editing_custom_list;
+        let query_active = !search.is_empty();
+
+        let mut children: Vec<AnyElement> = Vec::new();
+        if self.picking_entry {
+            children.push(
+                info_banner(
+                    "Select the multihop entry location. It will be used to reach the exit server.",
+                    "info",
+                )
+                .into_any_element(),
+            );
+        }
+        if self.creating_list {
+            children.push(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap(px(8.))
+                    .items_center()
+                    .child(div().flex_1().child(self.custom_list_name_input.clone()))
+                    .child(
+                        div()
+                            .id("create-list-confirm")
+                            .px(px(12.))
+                            .py(px(8.))
+                            .rounded(px(4.))
+                            .bg(rgb(GREEN_80))
+                            .text_size(px(14.))
+                            .text_color(rgb(WHITE))
+                            .cursor_pointer()
+                            .child("Create")
+                            .on_mouse_up(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, cx| {
+                                    let name = this
+                                        .input_text(&this.custom_list_name_input.clone(), cx)
+                                        .trim()
+                                        .to_string();
+                                    if name.is_empty() {
+                                        this.set_banner("Give the list a name first.", "warning");
+                                        cx.notify();
+                                        return;
+                                    }
+                                    this.creating_list = false;
+                                    this.send(DaemonCmd::CreateCustomList(name));
+                                    cx.notify();
+                                }),
+                            ),
+                    )
+                    .into_any_element(),
+            );
+        }
+        children.extend(self.with_banner(Vec::new()));
+
+        // Recents + custom lists (hidden while searching).
+        if !query_active {
+            if let Some(recents) = self.settings.as_ref().and_then(|s| s.recents.clone()) {
+                let entries: Vec<LocationConstraint> = if self.picking_entry {
+                    recents
+                        .entries
+                        .iter()
+                        .filter_map(|c| match c {
+                            Constraint::Only(l) => Some(l.clone()),
+                            _ => None,
+                        })
+                        .collect()
+                } else {
+                    recents.exits.clone()
+                };
+                if !entries.is_empty() {
+                    children.push(section_title("Recent locations").into_any_element());
+                    for loc in entries {
+                        let label = self.location_label(&loc);
+                        let selected = self.is_selected(&loc);
+                        let loc_c = loc.clone();
+                        children.push(
+                            self.location_button_row(
+                                cx,
+                                &label,
+                                None,
+                                selected,
+                                move |this, cx| {
+                                    this.set_location_constraint(loc_c.clone());
+                                    this.go_back(cx);
+                                },
+                            )
+                            .into_any_element(),
+                        );
+                    }
+                }
+            }
+
+            if let Some(settings) = &self.settings {
+                if !settings.custom_lists.is_empty() {
+                    children.push(section_title("Custom lists").into_any_element());
+                    for list in settings.custom_lists.iter() {
+                        let loc = LocationConstraint::CustomList { list_id: list.id() };
+                        let label = format!("{} ({})", list.name, list.locations.len());
+                        let selected = self.is_selected(&loc);
+                        let is_editing = editing_list == Some(list.id());
+                        let id = list.id();
+                        let mut row_children = vec![
+                            (div().flex_1().child(self.location_button_row(
+                                cx,
+                                &label,
+                                None,
+                                selected,
+                                move |this, cx| {
+                                    if this.editing_custom_list == Some(id) {
+                                        this.editing_custom_list = None;
+                                    } else {
+                                        this.set_location_constraint(loc.clone());
+                                        this.go_back(cx);
+                                    }
+                                },
+                            )))
+                            .into_any_element(),
+                        ];
+                        // Edit toggle
+                        row_children.push(
+                            div()
+                                .id(format!("edit-list-{id:?}"))
+                                .px(px(8.))
+                                .py(px(6.))
+                                .text_size(px(13.))
+                                .text_color(if is_editing {
+                                    gpui::Hsla::from(rgb(YELLOW))
+                                } else {
+                                    text_secondary()
+                                })
+                                .cursor_pointer()
+                                .child(if is_editing { "Done" } else { "Edit" })
+                                .on_mouse_up(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.editing_custom_list =
+                                            if this.editing_custom_list == Some(id) {
+                                                None
+                                            } else {
+                                                Some(id)
+                                            };
+                                        cx.notify();
+                                    }),
+                                )
+                                .into_any_element(),
+                        );
+                        // Delete
+                        row_children.push(
+                            div()
+                                .id(format!("del-list-{id:?}"))
+                                .cursor_pointer()
+                                .child(icon("icon-trash", px(18.)).text_color(text_secondary()))
+                                .on_mouse_up(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, _, _, cx| {
+                                        if this.editing_custom_list == Some(id) {
+                                            this.editing_custom_list = None;
+                                        }
+                                        this.send(DaemonCmd::DeleteCustomList(id));
+                                        cx.notify();
+                                    }),
+                                )
+                                .into_any_element(),
+                        );
+                        children.push(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .children(row_children)
+                                .into_any_element(),
+                        );
+                    }
+                }
+            }
+
+            children.push(
+                div()
+                    .id("new-custom-list")
+                    .py(px(10.))
+                    .flex()
+                    .flex_row()
+                    .gap(px(8.))
+                    .items_center()
+                    .cursor_pointer()
+                    .child(icon("icon-add-circle", px(20.)).text_color(rgb(GREEN)))
+                    .child(
+                        div()
+                            .text_size(px(15.))
+                            .text_color(rgb(WHITE))
+                            .child("New custom list"),
+                    )
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.creating_list = !this.creating_list;
+                            cx.notify();
+                        }),
+                    )
+                    .into_any_element(),
+            );
+            children.push(divider().into_any_element());
+        }
+
+        // Countries / cities / relays.
+        let Some(list) = self.relay_list.clone() else {
+            children.push(small_text("Loading relay list from the daemon…").into_any_element());
+            return self.location_scaffold(cx, children);
+        };
+
+        for country in &list.countries {
+            let country_cities: Vec<_> = country
+                .cities
+                .iter()
+                .filter(|city| {
+                    search.is_empty() || {
+                        let city_name = city.name.to_lowercase();
+                        let country_name = country.name.to_lowercase();
+                        city_name.contains(&search)
+                            || country_name.contains(&search)
+                            || city
+                                .relays
+                                .iter()
+                                .any(|r| r.hostname.to_lowercase().contains(&search))
+                    }
+                })
+                .collect();
+            if country_cities.is_empty() {
+                continue;
+            }
+            let country_loc = LocationConstraint::Location(GeographicLocationConstraint::Country(
+                country.code.clone(),
+            ));
+            let country_selected = self.is_selected(&country_loc);
+            let expanded =
+                query_active || self.expanded_country.as_ref() == Some(&country.code);
+            let code = country.code.clone();
+            let label = country.name.clone();
+            let loc_c = country_loc.clone();
+            let mut row =
+                self.location_button_row(cx, &label, None, country_selected, move |this, cx| {
+                    this.set_location_constraint(loc_c.clone());
+                    this.go_back(cx);
+                });
+            // Expand/collapse toggle (chevron on the right side of the row).
+            let code2 = code.clone();
+            let toggle = div()
+                .id(format!("expand-{code}"))
+                .px(px(8.))
+                .cursor_pointer()
+                .child(
+                    icon(
+                        if expanded {
+                            "icon-chevron-up"
+                        } else {
+                            "icon-chevron-down"
+                        },
+                        px(20.),
+                    )
+                    .text_color(text_secondary()),
+                )
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _, cx| {
+                        this.expanded_country = if this.expanded_country.as_deref() == Some(&code2)
+                        {
+                            None
+                        } else {
+                            Some(code2.clone())
+                        };
+                        cx.notify();
+                    }),
+                );
+            row = div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .child(div().flex_1().child(row))
+                .child(toggle)
+                .into_any_element();
+            children.push(row.into_any_element());
+
+            if expanded {
+                for city in country_cities {
+                    let city_loc = LocationConstraint::Location(
+                        GeographicLocationConstraint::City(country.code.clone(), city.code.clone()),
+                    );
+                    let city_selected = self.is_selected(&city_loc);
+                    let city_label = city.name.clone();
+                    let loc_c = city_loc.clone();
+                    children.push(
+                        div()
+                            .pl(px(16.))
+                            .child(self.location_button_row(
+                                cx,
+                                &city_label,
+                                None,
+                                city_selected,
+                                move |this, cx| {
+                                    this.set_location_constraint(loc_c.clone());
+                                    this.go_back(cx);
+                                },
+                            ))
+                            .into_any_element(),
+                    );
+                    // Edit-list membership toggle for this city.
+                    if let Some(list_id) = editing_list {
+                        let in_list = self
+                            .settings
+                            .as_ref()
+                            .and_then(|s| s.custom_lists.iter().find(|l| l.id() == list_id))
+                            .is_some_and(|l| {
+                                l.locations.contains(&GeographicLocationConstraint::City(
+                                    country.code.clone(),
+                                    city.code.clone(),
+                                ))
+                            });
+                        let geo = GeographicLocationConstraint::City(
+                            country.code.clone(),
+                            city.code.clone(),
+                        );
+                        children.push(
+                            div()
+                                .id(format!("toggle-city-{}-{}", country.code, city.code))
+                                .ml(px(16.))
+                                .py(px(6.))
+                                .px(px(12.))
+                                .rounded(px(4.))
+                                .bg(if in_list { rgb(GREEN_40) } else { rgb(BLUE_20) })
+                                .text_size(px(13.))
+                                .cursor_pointer()
+                                .child(if in_list {
+                                    "In list - tap to remove"
+                                } else {
+                                    "Add city to list"
+                                })
+                                .on_mouse_up(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, _, _, cx| {
+                                        if let Some(settings) = this.settings.clone() {
+                                            if let Some(list) = settings
+                                                .custom_lists
+                                                .iter()
+                                                .find(|l| l.id() == list_id)
+                                                .cloned()
+                                            {
+                                                let mut updated = list;
+                                                if updated.locations.contains(&geo) {
+                                                    updated.locations.remove(&geo);
+                                                } else {
+                                                    updated.locations.insert(geo.clone());
+                                                }
+                                                this.send(DaemonCmd::UpdateCustomList(updated));
+                                            }
+                                        }
+                                        cx.notify();
+                                    }),
+                                )
+                                .into_any_element(),
+                        );
+                    }
+                    // Relays (only when searching, or under expanded city -
+                    // we show them when the country is expanded and the
+                    // city is the selected one or while searching).
+                    let show_relays = query_active;
+                    if show_relays {
+                        for relay in &city.relays {
+                            let host_loc = LocationConstraint::Location(
+                                GeographicLocationConstraint::Hostname(
+                                    country.code.clone(),
+                                    city.code.clone(),
+                                    relay.hostname.clone().into(),
+                                ),
+                            );
+                            let host_selected = self.is_selected(&host_loc);
+                            let host_label = relay.hostname.clone();
+                            let loc_c = host_loc.clone();
+                            children.push(
+                                div()
+                                    .pl(px(32.))
+                                    .child(self.location_button_row(
+                                        cx,
+                                        &host_label,
+                                        None,
+                                        host_selected,
+                                        move |this, cx| {
+                                            this.set_location_constraint(loc_c.clone());
+                                            this.go_back(cx);
+                                        },
+                                    ))
+                                    .into_any_element(),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        if query_active && children.iter().all(|_| true) && list.countries.is_empty() {
+            children.push(small_text("No locations match your search.").into_any_element());
+        }
+
+        self.location_scaffold(cx, children)
+    }
+
+    fn location_scaffold(&self, cx: &mut Context<Self>, children: Vec<AnyElement>) -> Div {
+        let right = div().flex().items_center().child(icon_btn(
+            cx,
+            "icon-filter-circle",
+            px(24.),
+            handler(|this, _, cx| {
+                this.filter_entry = this.picking_entry;
+                this.navigate(Screen::LocationFilter, cx);
+            }),
+        ));
+        let header = screen_header(cx, Screen::SelectLocation.title(), true, None, Some(right));
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(rgb(DARK_BLUE))
+            .child(header)
+            .child(
+                div()
+                    .px(px(16.))
+                    .py(px(10.))
+                    .child(self.location_search_input.clone()),
+            )
+            .child(self.page(children))
+    }
+
+    fn location_button_row<F>(
+        &self,
+        cx: &mut Context<Self>,
+        label: &str,
+        subtitle: Option<String>,
+        selected: bool,
+        on_click: F,
+    ) -> AnyElement
+    where
+        F: Fn(&mut MullvadApp, &mut Context<MullvadApp>) + 'static,
+    {
+        let mut row = div()
+            .id(format!("loc-{label}"))
+            .w_full()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap(px(10.))
+            .py(px(10.))
+            .px(px(8.))
+            .rounded(px(4.))
+            .cursor_pointer()
+            .hover(|s| s.bg(a(WHITE, 0.05)))
+            .child(
+                div()
+                    .text_size(px(15.))
+                    .text_color(rgb(if selected { CHALK } else { WHITE }))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(label.to_string()),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| {
+                    on_click(this, cx);
+                }),
+            );
+        if let Some(sub) = subtitle {
+            row = row.child(small_text(sub));
+        }
+        if selected {
+            row = row.child(icon("icon-checkmark-circle", px(20.)).text_color(rgb(GREEN)));
+        }
+        row.into_any_element()
+    }
+
+    // ---------- Filter ----------
+
+    pub fn location_filter_view(&mut self, cx: &mut Context<Self>) -> Div {
+        let mut children: Vec<AnyElement> = Vec::new();
+        let entry = self.filter_entry;
+        children.push(
+            section_title(if entry {
+                "Entry server filter"
+            } else {
+                "Exit server filter"
+            })
+            .into_any_element(),
+        );
+        children.push(
+            small_text("Limit which servers can be selected by ownership and provider.")
+                .into_any_element(),
+        );
+
+        children.push(section_title("Ownership").into_any_element());
+        let ownership_options: [(Option<Ownership>, &str); 3] = [
+            (None, "Any"),
+            (Some(Ownership::MullvadOwned), "Mullvad-owned"),
+            (Some(Ownership::Rented), "Rented"),
+        ];
+        for (value, label) in ownership_options {
+            let selected = self.filter_ownership == value;
+            let v = value.clone();
+            children.push(
+                radio_row(
+                    cx,
+                    &format!("own-{label}"),
+                    label,
+                    None,
+                    selected,
+                    handler(move |this, _, cx| {
+                        this.filter_ownership = v.clone();
+                        cx.notify();
+                    }),
+                )
+                .into_any_element(),
+            );
+        }
+
+        children.push(section_title("Providers").into_any_element());
+        let mut providers: Vec<String> = Vec::new();
+        if let Some(list) = &self.relay_list {
+            for country in &list.countries {
+                for city in &country.cities {
+                    for relay in &city.relays {
+                        let p = relay.provider.clone();
+                        if !providers.contains(&p) {
+                            providers.push(p);
+                        }
+                    }
+                }
+            }
+        }
+        providers.sort();
+        if providers.is_empty() {
+            children.push(small_text("Loading providers…").into_any_element());
+        }
+        for provider in providers {
+            let checked = self.filter_providers.contains(&provider);
+            let p = provider.clone();
+            children.push(
+                toggle_row(
+                    cx,
+                    &format!("prov-{provider}"),
+                    &provider,
+                    None,
+                    checked,
+                    true,
+                    handler(move |this, _, cx| {
+                        if this.filter_providers.contains(&p) {
+                            this.filter_providers.remove(&p);
+                        } else {
+                            this.filter_providers.insert(p.clone());
+                        }
+                        cx.notify();
+                    }),
+                )
+                .into_any_element(),
+            );
+        }
+
+        children.push(div().h(px(12.)).into_any_element());
+        children.push(
+            button(
+                cx,
+                "filter-apply",
+                "Apply filter",
+                BtnKind::Primary,
+                true,
+                handler(|this, _, cx| {
+                    let ownership = this.filter_ownership.clone();
+                    let providers: HashSet<String> = this.filter_providers.clone();
+                    let entry = this.filter_entry;
+                    this.with_settings(move |s| {
+                        let c = MullvadApp::relay_constraints_mut(s);
+                        let ownership_constraint = match ownership {
+                            Some(o) => Constraint::Only(o),
+                            None => Constraint::Any,
+                        };
+                        let providers_constraint = if providers.is_empty() {
+                            Constraint::Any
+                        } else {
+                            match Providers::new(providers) {
+                                Ok(p) => Constraint::Only(p),
+                                Err(_) => Constraint::Any,
+                            }
+                        };
+                        if entry {
+                            c.wireguard_constraints.entry_ownership = ownership_constraint;
+                            c.wireguard_constraints.entry_providers = providers_constraint;
+                        } else {
+                            c.ownership = ownership_constraint;
+                            c.providers = providers_constraint;
+                        }
+                    });
+                    this.go_back(cx);
+                }),
+            )
+            .into_any_element(),
+        );
+
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(rgb(DARK_BLUE))
+            .child(screen_header(cx, "Filter servers", true, None, None))
+            .child(self.page(children))
+    }
+
+    // ---------- Account ----------
+
+    pub fn account_view(&mut self, cx: &mut Context<Self>) -> Div {
+        let mut children: Vec<AnyElement> = Vec::new();
+        children.extend(self.with_banner(Vec::new()));
+
+        let device_name = match &self.device_state {
+            mullvad_types::device::DeviceState::LoggedIn(ad) => ad.device.pretty_name(),
+            _ => "Unknown device".into(),
+        };
+        children.push(
+            nav_row(
+                cx,
+                "acc-device",
+                "Device",
+                Some(device_name),
+                None,
+                Screen::ManageDevices,
+            )
+            .into_any_element(),
+        );
+        children.push(divider().into_any_element());
+
+        let number = self.current_account_number().unwrap_or_default();
+        let number_cell = number.clone();
+        children.push(
+            div()
+                .id("acc-number")
+                .w_full()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .py(px(12.))
+                .px(px(16.))
+                .cursor_pointer()
+                .hover(|s| s.bg(a(WHITE, 0.04)))
+                .child(row_label("Account number", Some(number.clone())))
+                .child(icon("icon-copy", px(18.)).text_color(text_secondary()))
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(number_cell.clone()));
+                        this.set_banner("Account number copied to the clipboard.", "info");
+                        cx.notify();
+                    }),
+                )
+                .into_any_element(),
+        );
+        children.push(divider().into_any_element());
+
+        let paid_until = match &self.account_data {
+            Some(data) => fmt_date(&data.expiry),
+            None => "…".into(),
+        };
+        let expired = self.account_data.as_ref().is_some_and(|d| d.is_expired());
+        children.push(
+            div()
+                .w_full()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .py(px(12.))
+                .px(px(16.))
+                .child(row_label("Paid until", None))
+                .child(
+                    div()
+                        .text_size(px(15.))
+                        .text_color(rgb(if expired { RED } else { WHITE }))
+                        .child(paid_until),
+                )
+                .into_any_element(),
+        );
+        children.push(divider().into_any_element());
+
+        children.push(section_title("Account").into_any_element());
+        children.push(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(10.))
+                .children(vec![
+                    (button(
+                        cx,
+                        "buy-more",
+                        "Buy more credit",
+                        BtnKind::Primary,
+                        true,
+                        handler(|this, _, _| {
+                            this.send(DaemonCmd::GetWwwAuthToken);
+                        }),
+                    ))
+                    .into_any_element(),
+                    (button(
+                        cx,
+                        "redeem-voucher-acc",
+                        "Redeem voucher",
+                        BtnKind::Ghost,
+                        true,
+                        handler(|this, _, cx| this.navigate(Screen::RedeemVoucher, cx)),
+                    ))
+                    .into_any_element(),
+                    (button(
+                        cx,
+                        "logout-btn",
+                        "Log out",
+                        BtnKind::Danger,
+                        true,
+                        handler(|this, _, cx| {
+                            this.send(DaemonCmd::Logout);
+                            cx.notify();
+                        }),
+                    ))
+                    .into_any_element(),
+                ])
+                .into_any_element(),
+        );
+
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(rgb(DARK_BLUE))
+            .child(screen_header(cx, "Account", true, None, None))
+            .child(self.page(children))
+    }
+
+    // ---------- Expired / voucher ----------
+
+    pub fn expired_view(&mut self, cx: &mut Context<Self>) -> Div {
+        let expiry = self
+            .account_data
+            .as_ref()
+            .map(|d| fmt_date(&d.expiry))
+            .unwrap_or_default();
+        let mut children = vec![
+            (div()
+                .pt(px(24.))
+                .flex()
+                .justify_center()
+                .child(self.logo(px(64.))))
+            .into_any_element(),
+            (section_title("Out of time")).into_any_element(),
+            (body_text(format!(
+                "Your account ran out of time on {expiry}. Add more time to keep using Mullvad."
+            )))
+            .into_any_element(),
+        ];
+        children.extend(self.with_banner(Vec::new()));
+        children.push(div().h(px(12.)).into_any_element());
+        children.push(
+            button(
+                cx,
+                "expired-buy",
+                "Buy more credit",
+                BtnKind::Primary,
+                true,
+                handler(|this, _, _| {
+                    this.send(DaemonCmd::GetWwwAuthToken);
+                }),
+            )
+            .into_any_element(),
+        );
+        children.push(div().h(px(10.)).into_any_element());
+        children.push(
+            button(
+                cx,
+                "expired-redeem",
+                "Redeem voucher",
+                BtnKind::Ghost,
+                true,
+                handler(|this, _, cx| this.navigate(Screen::RedeemVoucher, cx)),
+            )
+            .into_any_element(),
+        );
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(rgb(DARK_BLUE))
+            .child(screen_header(cx, "Out of time", false, None, None))
+            .child(self.page(children))
+    }
+
+    pub fn redeem_voucher_view(&mut self, cx: &mut Context<Self>) -> Div {
+        let mut children: Vec<AnyElement> = vec![
+            (body_text(
+                "Enter the code from your voucher to add time to your account. The code is \
+                 printed on the receipt or voucher card.",
+            ))
+            .into_any_element(),
+            (div().h(px(10.))).into_any_element(),
+        ];
+        children.extend(self.with_banner(Vec::new()));
+        children.push(self.voucher_input.clone().into_any_element());
+        children.push(div().h(px(14.)).into_any_element());
+        children.push(
+            button(
+                cx,
+                "submit-voucher",
+                if self.busy {
+                    "Redeeming…"
+                } else {
+                    "Redeem voucher"
+                },
+                BtnKind::Primary,
+                !self.busy,
+                handler(|this, _, cx| {
+                    let code = this
+                        .input_text(&this.voucher_input.clone(), cx)
+                        .trim()
+                        .to_string();
+                    if code.is_empty() {
+                        this.set_banner("Enter a voucher code first.", "warning");
+                        cx.notify();
+                        return;
+                    }
+                    this.busy = true;
+                    this.send(DaemonCmd::SubmitVoucher(code));
+                    cx.notify();
+                }),
+            )
+            .into_any_element(),
+        );
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(rgb(DARK_BLUE))
+            .child(screen_header(cx, "Redeem voucher", true, None, None))
+            .child(self.page(children))
+    }
+
+    pub fn voucher_success_view(&mut self, cx: &mut Context<Self>) -> Div {
+        let (added, expiry) = match &self.voucher_result {
+            Some(v) => (fmt_duration(v.time_added), fmt_date(&v.new_expiry)),
+            None => ("-".into(), "-".into()),
+        };
+        let children = vec![
+            (div()
+                .pt(px(24.))
+                .flex()
+                .justify_center()
+                .child(icon("icon-checkmark-circle", px(64.)).text_color(rgb(GREEN))))
+            .into_any_element(),
+            (section_title("Voucher redeemed")).into_any_element(),
+            (body_text(format!("Time added: {added}"))).into_any_element(),
+            (body_text(format!("New expiry: {expiry}"))).into_any_element(),
+            (div().h(px(12.))).into_any_element(),
+            (button(
+                cx,
+                "voucher-success-continue",
+                "Continue",
+                BtnKind::Primary,
+                true,
+                handler(|this, _, cx| this.replace_screen(Screen::Main, cx)),
+            ))
+            .into_any_element(),
+        ];
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(rgb(DARK_BLUE))
+            .child(self.page(children))
+    }
+
+    pub fn setup_finished_view(&mut self, cx: &mut Context<Self>) -> Div {
+        let number = self
+            .created_account
+            .clone()
+            .or_else(|| self.current_account_number())
+            .unwrap_or_default();
+        let number_copy = number.clone();
+        let children = vec![
+            (div()
+                .pt(px(24.))
+                .flex()
+                .justify_center()
+                .child(icon("icon-checkmark-circle", px(64.)).text_color(rgb(GREEN))))
+            .into_any_element(),
+            (section_title("Account created")).into_any_element(),
+            (body_text(
+                "Save your account number somewhere safe - it is your username and password, \
+                 and it cannot be recovered if lost. Tap it to copy.",
+            ))
+            .into_any_element(),
+            (div().h(px(12.))).into_any_element(),
+            (div()
+                .id("created-copy")
+                .w_full()
+                .rounded(px(6.))
+                .bg(rgb(BLUE_10))
+                .py(px(16.))
+                .flex()
+                .justify_center()
+                .cursor_pointer()
+                .child(
+                    div()
+                        .text_size(px(20.))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(rgb(CHALK))
+                        .child(number.clone()),
+                )
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(number_copy.clone()));
+                        this.set_banner("Account number copied to the clipboard.", "info");
+                        cx.notify();
+                    }),
+                ))
+            .into_any_element(),
+            (div().h(px(16.))).into_any_element(),
+            (button(
+                cx,
+                "setup-continue",
+                "Continue",
+                BtnKind::Primary,
+                true,
+                handler(|this, _, cx| this.replace_screen(Screen::Main, cx)),
+            ))
+            .into_any_element(),
+        ];
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(rgb(DARK_BLUE))
+            .child(self.page(children))
+    }
+}

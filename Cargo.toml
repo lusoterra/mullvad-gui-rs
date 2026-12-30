@@ -1,0 +1,58 @@
+[package]
+name = "mullvad-gui-rs"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100.0"
+description = "Native Linux GUI for Mullvad VPN daemon, built with GPUI (no Electron, no webview)"
+license = "AGPL-3.0-or-later"
+homepage = "https://github.com/mullvad/mullvadvpn-app"
+
+[[bin]]
+name = "mullvad-gui-rs"
+path = "src/main.rs"
+
+[workspace]
+members = [
+    ".",
+    "vendor/mullvad/mullvad-management-interface",
+    "vendor/mullvad/mullvad-paths",
+    "vendor/mullvad/mullvad-types",
+    "vendor/mullvad/mullvad-types/intersection-derive",
+    "vendor/mullvad/mullvad-version",
+    "vendor/mullvad/talpid-error",
+    "vendor/mullvad/talpid-types",
+]
+default-members = ["."]
+
+[dependencies]
+gpui = "=0.3.0"
+gpui_platform = { version = "=0.3.0", features = ["wayland", "x11"] }
+
+# Mullvad daemon client: vendored upstream crates (GPL-3.0-or-later), see vendor/mullvad/
+mullvad-management-interface = { path = "vendor/mullvad/mullvad-management-interface" }
+mullvad-types = { path = "vendor/mullvad/mullvad-types" }
+talpid-types = { path = "vendor/mullvad/talpid-types" }
+mullvad-paths = { path = "vendor/mullvad/mullvad-paths" }
+
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "process", "fs"] }
+futures = "0.3"
+prost-types = "0.14"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+uuid = { version = "1", features = ["v4"] }
+unicode-segmentation = "1"
+anyhow = "1"
+
+# Linux desktop integration
+libc = "0.2"
+ksni = "0.4"
+notify-rust = "4"
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[build-dependencies]
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
