@@ -235,14 +235,14 @@ pub(crate) fn paint_coast_run(window: &mut gpui::Window, run: &[Point<Pixels>]) 
     if run.len() < 2 {
         return;
     }
-    let mut b = PathBuilder::stroke(px(1.3));
+    let mut b = PathBuilder::stroke(px(1.6));
     b.move_to(run[0]);
     for p in &run[1..] {
         b.line_to(*p);
     }
     if let Ok(path) = b.build() {
-        let mut col: gpui::Hsla = rgb(0x0E2233).into();
-        col.a = 0.8;
+        let mut col: gpui::Hsla = rgb(0x081726).into();
+        col.a = 0.95;
         window.paint_path(path, col);
     }
 }

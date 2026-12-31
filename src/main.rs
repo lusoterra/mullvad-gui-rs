@@ -61,6 +61,24 @@ pub struct WinState {
     /// Raw tray activation point (global coords from ksni), used to place
     /// the normal-window fallback next to the tray icon.
     tray_point: Option<(i32, i32)>,
+    /// Last app snapshot, captured when a layer-shell window is hidden
+    /// (destroyed) so reopening shows the previous state instantly
+    /// instead of flashing launch/unsecured while the daemon snapshot
+    /// refreshes - and never replays the tray lock animation.
+    cache: Option<WindowCache>,
+    /// Last window scale factor reported by GPUI (for interpreting tray
+    /// activation coordinates, which may be physical pixels).
+    last_scale: f32,
+}
+
+#[derive(Clone)]
+pub struct WindowCache {
+    tunnel_state: Option<mullvad_types::states::TunnelState>,
+    settings: Option<mullvad_types::settings::Settings>,
+    relay_list: Option<mullvad_types::relay_list::RelayList>,
+    screen: app::Screen,
+    offline_location: Option<(f64, f64)>,
+    feature_indicators: Option<mullvad_types::features::FeatureIndicators>,
 }
 
 /// Append a line to `$XDG_RUNTIME_DIR/mullvad-gui-rs.log` (also stderr):
@@ -113,11 +131,46 @@ pub fn panel_edge_for_point(
     cx: &App,
     x: i32,
     y: i32,
-) -> Option<(PanelEdge, f32, Bounds<Pixels>)> {
-    let b = display_bounds_for_point(cx, x, y)?;
+) -> Option<(PanelEdge, f32, Bounds<Pixels>, f32, f32, f32)> {
+    // Returns (edge, thickness, display bounds, local_x, local_y, scale).
+    // Tray activation coords may be physical pixels while GPUI display
+    // bounds are logical (HiDPI): if the raw point lands outside every
+    // display, retry interpreted at each display's scale factor.
+    let displays = cx.displays();
+    let find = |lx: f32, ly: f32| {
+        displays.iter().find(|d| {
+            let b = d.bounds();
+            lx >= f32::from(b.left())
+                && lx < f32::from(b.right())
+                && ly >= f32::from(b.top())
+                && ly < f32::from(b.bottom())
+        })
+    };
+    let scale = cx
+        .try_global::<WindowGlobal>()
+        .map(|g| g.0.lock().unwrap().last_scale)
+        .unwrap_or(1.0);
+    let (disp, lx, ly) = match find(x as f32, y as f32) {
+        Some(d) => (d.clone(), x as f32, y as f32),
+        None => {
+            let mut picked = None;
+            if scale > 0.01 && (scale - 1.0).abs() > 0.01 {
+                let (px_, py_) = (x as f32 / scale, y as f32 / scale);
+                if let Some(d) = find(px_, py_) {
+                    picked = Some((d.clone(), px_, py_));
+                }
+            }
+            picked.or_else(|| {
+                displays
+                    .first()
+                    .map(|d| (d.clone(), x as f32, y as f32))
+            })?
+        }
+    };
+    let b = disp.bounds();
     let (dw, dh) = (f32::from(b.size.width), f32::from(b.size.height));
-    let local_x = x as f32 - f32::from(b.left());
-    let local_y = y as f32 - f32::from(b.top());
+    let local_x = lx - f32::from(b.left());
+    let local_y = ly - f32::from(b.top());
     let candidates = [
         (PanelEdge::Bottom, dh - local_y),
         (PanelEdge::Top, local_y),
@@ -129,7 +182,7 @@ pub fn panel_edge_for_point(
         .min_by(|a, b2| a.1.partial_cmp(&b2.1).unwrap_or(std::cmp::Ordering::Equal))
         .copied()?;
     let thickness = (2.0 * dist).clamp(24.0, 72.0);
-    Some((edge, thickness, b))
+    Some((edge, thickness, b, local_x, local_y, scale))
 }
 
 /// Window origin for the normal-window fallback: flush against the panel
@@ -137,12 +190,10 @@ pub fn panel_edge_for_point(
 /// clamped fully inside the display.
 pub fn fallback_origin(cx: &App, tray_point: Option<(i32, i32)>) -> Option<Point<Pixels>> {
     let (x, y) = tray_point?;
-    let (edge, thickness, b) = panel_edge_for_point(cx, x, y)?;
+    let (edge, thickness, b, local_x, local_y, _scale) = panel_edge_for_point(cx, x, y)?;
     let win_w = f32::from(px(theme::WINDOW_W));
     let win_h = f32::from(px(theme::WINDOW_H));
     let (dw, dh) = (f32::from(b.size.width), f32::from(b.size.height));
-    let local_x = x as f32 - f32::from(b.left());
-    let local_y = y as f32 - f32::from(b.top());
     let max_ox = (dw - win_w).max(0.0);
     let max_oy = (dh - win_h).max(0.0);
     let (ox, oy) = match edge {
@@ -167,18 +218,18 @@ pub fn fallback_origin(cx: &App, tray_point: Option<(i32, i32)>) -> Option<Point
 /// on the tray icon (horizontally on top/bottom panels, vertically on
 /// side panels). Returns (edge, thickness, margin_right, margin_top_along).
 pub fn placement_for_point(cx: &App, x: i32, y: i32) -> (PanelEdge, f32, f32, f32) {
-    let Some((edge, thickness, b)) = panel_edge_for_point(cx, x, y) else {
+    let Some((edge, thickness, b, local_x, local_y, scale)) =
+        panel_edge_for_point(cx, x, y)
+    else {
         return (PanelEdge::Bottom, 36.0, 8.0, 0.0);
     };
     let (dw, dh) = (f32::from(b.size.width), f32::from(b.size.height));
-    let local_x = x as f32 - f32::from(b.left());
-    let local_y = y as f32 - f32::from(b.top());
     let win_w = f32::from(px(theme::WINDOW_W));
     let win_h = f32::from(px(theme::WINDOW_H));
     let margin_right = (dw - local_x - win_w / 2.0).clamp(0.0, (dw - win_w).max(0.0));
     let margin_top_along = (local_y - win_h / 2.0).clamp(0.0, (dh - win_h).max(0.0));
     debug_log(format!(
-        "tray placement point=({x},{y}) display={dw}x{dh}@{},{:?} local=({local_x:.0},{local_y:.0}) edge={edge:?} thickness={thickness:.0} margin_right={margin_right:.0} margin_top_along={margin_top_along:.0}",
+        "tray placement point=({x},{y}) scale={scale} display={dw}x{dh}@{},{:?} local=({local_x:.0},{local_y:.0}) edge={edge:?} thickness={thickness:.0} margin_right={margin_right:.0} margin_top_along={margin_top_along:.0}",
         f32::from(b.left()),
         f32::from(b.top())
     ));
@@ -242,6 +293,21 @@ pub fn hide_main_window(cx: &mut App) {
     };
     if let Some(h) = handle {
         if layer {
+            // Snapshot the app state first so the next open restores it
+            // instantly (no launch/unsecured flash, no tray replay).
+            let state_arc = cx.global::<WindowGlobal>().0.clone();
+            if let Some(view) = current_view(&state_arc)
+                && let Ok(cached) = view.update(cx, |this, _| WindowCache {
+                    tunnel_state: this.tunnel_state.clone(),
+                    settings: this.settings.clone(),
+                    relay_list: this.relay_list.clone(),
+                    screen: this.screen.clone(),
+                    offline_location: this.offline_location,
+                    feature_indicators: this.feature_indicators.clone(),
+                })
+            {
+                state_arc.lock().unwrap().cache = Some(cached);
+            }
             let _ = h.update(cx, |_, window, _| {
                 window.remove_window();
             });
@@ -265,13 +331,19 @@ fn open_main_window(cx: &mut App) {
             return;
         }
         st.opening = true;
+        // Reload GUI settings from disk: the app saves every change
+        // there, and our in-memory clone would otherwise go stale
+        // across window recreations (losing e.g. lastKnownLocation).
+        st.gui = guisettings::GuiSettings::load();
+        let gui = st.gui.clone();
+        let start_minimized = st.start_minimized || gui.start_minimized;
         (
             g.0.clone(),
             st.layer_shell,
             st.cmd_tx.clone(),
             st.tray_tx.clone(),
-            st.gui.clone(),
-            st.start_minimized,
+            gui,
+            start_minimized,
             st.placement,
             st.tray_point,
         )
@@ -335,9 +407,22 @@ fn open_main_window(cx: &mut App) {
         let view = cx.new(|cx| {
             app::MullvadApp::new(cx, cmd_tx, tray_tx, gui)
         });
-        {
+        let cache = {
             let mut st = state_for_builder.lock().unwrap();
             st.view = Some(view.downgrade());
+            st.cache.clone()
+        };
+        if let Some(c) = cache {
+            let _ = view.update(cx, |this, _| {
+                this.tunnel_state = c.tunnel_state;
+                this.settings = c.settings;
+                this.relay_list = c.relay_list;
+                this.screen = c.screen;
+                this.offline_location = c.offline_location;
+                this.feature_indicators = c.feature_indicators;
+                this.tray_frame = this.tray_target_frame();
+                this.window_visible = true;
+            });
         }
         if !layer {
             // Close-to-tray (normal windows): closing minimizes instead of
@@ -457,6 +542,8 @@ fn main() {
                 start_minimized,
                 placement: None,
                 tray_point: None,
+                cache: None,
+                last_scale: 1.0,
             };
             let state_arc = Arc::new(Mutex::new(state));
             cx.set_global(WindowGlobal(state_arc.clone()));

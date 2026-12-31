@@ -1592,6 +1592,7 @@ impl MullvadApp {
     fn apply_daemon_event(&mut self, event: DaemonEvent, cx: &mut Context<Self>) {
         match event {
             DaemonEvent::TunnelState(state) => {
+                let first_state = self.tunnel_state.is_none();
                 let prev_connected = self.tunnel_state.as_ref().is_some_and(|s| s.is_connected());
                 let was_connecting = self
                     .tunnel_state
@@ -1703,6 +1704,12 @@ impl MullvadApp {
                     TunnelState::Disconnecting(_) => {}
                 }
                 self.tunnel_state = Some(state);
+                if first_state {
+                    // Snap the tray lock to its steady frame: a fresh
+                    // window must not replay the unlock->lock animation.
+                    self.tray_frame = self.tray_target_frame();
+                    self.push_tray_state();
+                }
             }
             DaemonEvent::Settings(settings) => {
                 self.settings = Some(settings);
@@ -1788,6 +1795,12 @@ impl MullvadApp {
 impl gpui::Render for MullvadApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.window_scale = window.scale_factor();
+        if let Some(g) = cx.try_global::<crate::WindowGlobal>() {
+            let mut st = g.0.lock().unwrap();
+            if (st.last_scale - self.window_scale).abs() > 0.001 {
+                st.last_scale = self.window_scale;
+            }
+        }
         self.window_active = window.is_window_active();
         if !self.ticker_started {
             self.ticker_started = true;

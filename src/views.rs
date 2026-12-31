@@ -562,7 +562,20 @@ impl MullvadApp {
                 .unwrap_or_default(),
             _ => Vec::new(),
         };
+        let current_coords = match &self.tunnel_state {
+            Some(t)
+                if t.is_connected() || matches!(t, TunnelState::Connecting { .. }) =>
+            {
+                t.get_location().map(|l| (l.latitude, l.longitude))
+            }
+            _ => None,
+        };
         for (lat, lon) in selected {
+            // The green current-endpoint marker already sits here when
+            // connected to the selected city; don't overdraw it in red.
+            if current_coords == Some((lat, lon)) {
+                continue;
+            }
             markers.push(CityMarker {
                 lat,
                 lon,
@@ -743,13 +756,18 @@ impl MullvadApp {
                 dist: crate::globe::dist_for_zoom(zoom),
             };
             let moving = self.map_anim.is_some() || self.map_drag.is_some();
-            let scale = if moving {
-                1.0
+            // Supersample: reported scale can lag the compositor's, and
+            // a 1x frame upscaled on HiDPI looks blurry when zoomed in.
+            let mut scale = if moving {
+                1.5
             } else {
-                self.window_scale.clamp(1.0, 2.0)
+                self.window_scale.clamp(1.0, 2.0).max(2.0)
             };
-            let dev_w = ((f32::from(bounds.size.width) * scale) as u32).clamp(1, 1024);
-            let dev_h = ((f32::from(bounds.size.height) * scale) as u32).clamp(1, 1024);
+            let bw = f32::from(bounds.size.width).max(1.0);
+            let bh = f32::from(bounds.size.height).max(1.0);
+            scale = scale.min(1600.0 / bw).min(1600.0 / bh);
+            let dev_w = ((bw * scale) as u32).clamp(1, 1600);
+            let dev_h = ((bh * scale) as u32).clamp(1, 1600);
             let frame = self.globe_frame(camera, dev_w, dev_h);
             let hops = self.connection_hops();
             let mut markers = markers;
