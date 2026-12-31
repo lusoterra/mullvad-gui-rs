@@ -200,6 +200,53 @@ pub(crate) fn paint_marker(
 
 /// Transparent canvas overlay drawing city markers on top of the rasterized
 /// landmass image. `pulse` is a 0..1 phase for the selected/current rings.
+/// Coastline polylines (unit-sphere points) derived at build time from
+/// the land triangles' boundary edges; drawn as crisp vector strokes.
+pub fn coastlines() -> &'static [Vec<crate::globe::Vec3>] {
+    static COAST: std::sync::OnceLock<Vec<Vec<crate::globe::Vec3>>> = std::sync::OnceLock::new();
+    COAST.get_or_init(|| {
+        let bytes = include_bytes!(concat!(env!("OUT_DIR"), "/coast.bin"));
+        let mut pos = 0usize;
+        let read_u32 = |pos: &mut usize| -> u32 {
+            let v = u32::from_le_bytes(bytes[*pos..*pos + 4].try_into().unwrap());
+            *pos += 4;
+            v
+        };
+        let n_strips = read_u32(&mut pos) as usize;
+        let mut strips = Vec::with_capacity(n_strips);
+        for _ in 0..n_strips {
+            let n = read_u32(&mut pos) as usize;
+            let mut strip = Vec::with_capacity(n);
+            for _ in 0..n {
+                let mut c = [0f32; 3];
+                for slot in &mut c {
+                    *slot = f32::from_le_bytes(bytes[pos..pos + 4].try_into().unwrap());
+                    pos += 4;
+                }
+                strip.push(crate::globe::Vec3::new(c[0], c[1], c[2]));
+            }
+            strips.push(strip);
+        }
+        strips
+    })
+}
+
+pub(crate) fn paint_coast_run(window: &mut gpui::Window, run: &[Point<Pixels>]) {
+    if run.len() < 2 {
+        return;
+    }
+    let mut b = PathBuilder::stroke(px(1.3));
+    b.move_to(run[0]);
+    for p in &run[1..] {
+        b.line_to(*p);
+    }
+    if let Ok(path) = b.build() {
+        let mut col: gpui::Hsla = rgb(0x0E2233).into();
+        col.a = 0.8;
+        window.paint_path(path, col);
+    }
+}
+
 pub fn marker_overlay(
     markers: Vec<CityMarker>,
     pulse: f32,
@@ -239,6 +286,25 @@ pub fn marker_overlay(
         ),
               window,
               _cx| {
+            // Vector coastline under the markers (always crisp).
+            for strip in coastlines() {
+                let mut run: Vec<Point<Pixels>> = Vec::new();
+                for p in strip {
+                    let (la, lo) = crate::globe::vec3_to_lat_lon(*p);
+                    let sp = project(la, lo, bounds, center_lat, center_lon, zoom, center_y_frac);
+                    if sp.x < bounds.left() - px(40.)
+                        || sp.x > bounds.right() + px(40.)
+                        || sp.y < bounds.top() - px(40.)
+                        || sp.y > bounds.bottom() + px(40.)
+                    {
+                        paint_coast_run(window, &run);
+                        run.clear();
+                    } else {
+                        run.push(sp);
+                    }
+                }
+                paint_coast_run(window, &run);
+            }
             for marker in &markers {
                 let center = project(
                     marker.lat,
@@ -321,6 +387,17 @@ pub fn spinner_overlay(phase: f32, diameter: Pixels) -> Canvas<f32> {
 mod tests {
     use super::*;
     use gpui::{Bounds, Pixels, point, px, size};
+
+    #[test]
+    fn coastlines_parse() {
+        let strips = coastlines();
+        assert!(!strips.is_empty(), "coastline strips missing");
+        let total: usize = strips.iter().map(|s| s.len()).sum();
+        assert!(total > 1000, "too few coastline points: {total}");
+        for p in strips[0].iter().take(4) {
+            assert!((p.len() - 1.0).abs() < 0.01, "point not on unit sphere");
+        }
+    }
 
     #[test]
     fn project_known_cities() {

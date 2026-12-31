@@ -78,6 +78,25 @@ impl Default for GuiSettings {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn last_known_location_roundtrip_and_default() {
+        let mut s = GuiSettings::default();
+        s.last_known_location = Some((50.8503, 4.3517));
+        let json = serde_json::to_string(&s).unwrap();
+        assert!(json.contains("\"lastKnownLocation\""));
+        let back: GuiSettings = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.last_known_location, Some((50.8503, 4.3517)));
+        // Older files without the field default to None / globe on.
+        let old: GuiSettings = serde_json::from_str(r#"{"animateMap":true}"#).unwrap();
+        assert_eq!(old.last_known_location, None);
+        assert!(old.use_3d_globe);
+    }
+}
+
 impl GuiSettings {
     pub fn path() -> PathBuf {
         let base = std::env::var_os("XDG_CONFIG_HOME")

@@ -467,7 +467,22 @@ pub fn globe_overlay(
               (markers, hops, pulse, hover, camera, center_y_frac): GlobeOverlayState,
               window,
               _cx| {
-            // Hop arcs first (under the markers), split into visible runs.
+            // Vector coastlines (crisp at any zoom), under arcs/markers.
+            for strip in crate::map::coastlines() {
+                let mut run: Vec<Point<Pixels>> = Vec::new();
+                for p in strip {
+                    match camera.project(*p, bounds, center_y_frac) {
+                        Some(sp) => run.push(sp),
+                        None => {
+                            crate::map::paint_coast_run(window, &run);
+                            run.clear();
+                        }
+                    }
+                }
+                crate::map::paint_coast_run(window, &run);
+            }
+
+            // Hop arcs (under the markers), split into visible runs.
             for (from, to) in &hops {
                 let pts = arc_points(*from, *to, 48);
                 let mut run: Vec<Point<Pixels>> = Vec::new();

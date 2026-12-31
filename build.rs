@@ -26,6 +26,23 @@ fn main() {
     let pos_bytes = std::fs::read(&pos_path).expect("read land_positions.gl");
     let idx_bytes = std::fs::read(&idx_path).expect("read land_triangle_indices.gl");
 
+    let mut positions_xyz: Vec<[f32; 3]> = Vec::with_capacity(pos_bytes.len() / 12);
+    for chunk in pos_bytes.chunks_exact(12) {
+        positions_xyz.push([
+            f32::from_le_bytes(chunk[0..4].try_into().unwrap()),
+            f32::from_le_bytes(chunk[4..8].try_into().unwrap()),
+            f32::from_le_bytes(chunk[8..12].try_into().unwrap()),
+        ]);
+    }
+    let mut tris: Vec<[u32; 3]> = Vec::with_capacity(idx_bytes.len() / 12);
+    for chunk in idx_bytes.chunks_exact(12) {
+        tris.push([
+            u32::from_le_bytes(chunk[0..4].try_into().unwrap()),
+            u32::from_le_bytes(chunk[4..8].try_into().unwrap()),
+            u32::from_le_bytes(chunk[8..12].try_into().unwrap()),
+        ]);
+    }
+
     // Unit-sphere vertex (x, y, z) -> (lat, lon) degrees, matching the
     // rotation math of the original WebGL renderer:
     // vertex = (cos(lat)*sin(lon), sin(lat), cos(lat)*cos(lon)).
@@ -138,6 +155,86 @@ fn main() {
     }
     let out_dir = PathBuf::from(std::env::var("OUT_DIR").unwrap());
     std::fs::write(out_dir.join("world.png"), bytes).expect("write world.png");
+
+    // Coastline polylines: edges used by exactly one triangle are the
+    // land boundary. Chain them into strips (greedy walk) and emit a
+    // binary blob (u32 strip count; per strip u32 point count + f32 xyz
+    // triples) so the runtime can stroke vector coastlines that stay
+    // crisp at any zoom, unlike the raster texture.
+    {
+        use std::collections::{HashMap, HashSet};
+        let mut edge_count: HashMap<(u32, u32), u32> = HashMap::new();
+        for t in &tris {
+            for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
+                *edge_count.entry((a.min(b), a.max(b))).or_insert(0) += 1;
+            }
+        }
+        let boundary: Vec<(u32, u32)> = edge_count
+            .into_iter()
+            .filter(|(_, c)| *c == 1)
+            .map(|(e, _)| e)
+            .collect();
+        let mut adj: HashMap<u32, Vec<u32>> = HashMap::new();
+        for (a, b) in &boundary {
+            adj.entry(*a).or_default().push(*b);
+            adj.entry(*b).or_default().push(*a);
+        }
+        let ekey = |a: u32, b: u32| (a.min(b), a.max(b));
+        let mut used: HashSet<(u32, u32)> = HashSet::new();
+        let mut strips: Vec<Vec<u32>> = Vec::new();
+        for &(a, b) in &boundary {
+            if used.contains(&ekey(a, b)) {
+                continue;
+            }
+            used.insert(ekey(a, b));
+            let mut strip = vec![a, b];
+            let (mut prev, mut cur) = (a, b);
+            loop {
+                let next = adj.get(&cur).and_then(|ns| {
+                    ns.iter()
+                        .copied()
+                        .find(|&n| n != prev && !used.contains(&ekey(cur, n)))
+                });
+                match next {
+                    Some(n) => {
+                        used.insert(ekey(cur, n));
+                        strip.push(n);
+                        prev = cur;
+                        cur = n;
+                        if cur == strip[0] {
+                            break;
+                        }
+                    }
+                    None => break,
+                }
+            }
+            if strip.len() >= 2 {
+                strips.push(strip);
+            }
+        }
+        let total_points: usize = strips.iter().map(|s| s.len()).sum();
+        println!(
+            "cargo:rerun-if-changed={}",
+            manifest_dir.join("assets/geo/land_triangle_indices.gl").display()
+        );
+        eprintln!(
+            "coastlines: {} strips, {} points ({} boundary edges)",
+            strips.len(),
+            total_points,
+            boundary.len()
+        );
+        let mut blob: Vec<u8> = Vec::new();
+        blob.extend_from_slice(&(strips.len() as u32).to_le_bytes());
+        for strip in &strips {
+            blob.extend_from_slice(&(strip.len() as u32).to_le_bytes());
+            for &vi in strip {
+                for c in positions_xyz[vi as usize] {
+                    blob.extend_from_slice(&c.to_le_bytes());
+                }
+            }
+        }
+        std::fs::write(out_dir.join("coast.bin"), blob).expect("write coast.bin");
+    }
 
     rasterize_logo(&manifest_dir, &out_dir);
 
