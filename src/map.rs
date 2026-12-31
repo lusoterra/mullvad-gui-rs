@@ -190,6 +190,57 @@ pub fn marker_overlay(
     .h_full()
 }
 
+/// Invisible full-size canvas whose only job is reporting its bounds
+/// (used to know where the connection panel sits, for hover/click
+/// routing on the map underneath it).
+pub fn bounds_canvas(bounds_out: WeakEntity<MullvadApp>) -> Canvas<()> {
+    canvas(
+        move |bounds, _window, cx| {
+            let _ = bounds_out.update(cx, |this, _| {
+                this.panel_bounds = Some(bounds);
+            });
+        },
+        |_, _, _, _| {},
+    )
+    .w_full()
+    .h_full()
+}
+
+/// Rotating arc spinner (connecting/disconnecting indicator, like the
+/// official client's big spinner over the map). `phase` is 0..1 turns.
+pub fn spinner_overlay(phase: f32, diameter: Pixels) -> Canvas<f32> {
+    canvas(
+        move |_bounds, _window, _cx| phase,
+        move |bounds, phase, window, _cx| {
+            let center = point(
+                bounds.left() + bounds.size.width / 2.0,
+                bounds.top() + bounds.size.height / 2.0,
+            );
+            let r = bounds.size.width / 2.0 - px(2.5);
+            let start = phase * std::f32::consts::TAU;
+            let span = 4.4f32;
+            let mut b = PathBuilder::stroke(px(3.5));
+            let n = 28;
+            for i in 0..=n {
+                let a = start + span * (i as f32 / n as f32);
+                let p = point(center.x + r * a.cos(), center.y + r * a.sin());
+                if i == 0 {
+                    b.move_to(p);
+                } else {
+                    b.line_to(p);
+                }
+            }
+            if let Ok(path) = b.build() {
+                let mut col: gpui::Hsla = rgb(theme::WHITE).into();
+                col.a = 0.92;
+                window.paint_path(path, col);
+            }
+        },
+    )
+    .w(diameter)
+    .h(diameter)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

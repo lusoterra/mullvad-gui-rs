@@ -3,8 +3,8 @@
 //! app entity.
 
 use gpui::{
-    AnyElement, App, Context, Div, FontWeight, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Pixels, Stateful, Styled, Window, div, px, rgb, svg,
+    AnimationExt, AnyElement, App, Context, Div, FontWeight, InteractiveElement, IntoElement,
+    MouseButton, ParentElement, Pixels, Stateful, Styled, Window, div, px, rgb, svg,
 };
 
 use crate::app::{MullvadApp, Screen};
@@ -65,11 +65,13 @@ pub fn button(
     enabled: bool,
     on_click: Handler,
 ) -> AnyElement {
+    // Official Button variants: primary blue/#234161-hover, success
+    // green/green80, destructive red/red80 (lib/components/button).
     let (bg, hover_bg, fg) = match kind {
-        BtnKind::Primary => (BLUE_80, BLUE_60, WHITE),
+        BtnKind::Primary => (BLUE, BLUE_60, WHITE),
         BtnKind::Ghost => (BLUE_10, BLUE_20, WHITE),
-        BtnKind::Danger => (RED_80, RED, WHITE),
-        BtnKind::Green => (GREEN_80, GREEN, WHITE),
+        BtnKind::Danger => (RED, RED_80, WHITE),
+        BtnKind::Green => (GREEN, GREEN_80, WHITE),
     };
     let mut el = div()
         .id(id.to_string())
@@ -115,15 +117,15 @@ pub fn button_sm(
     on_click: Handler,
 ) -> AnyElement {
     let (bg, hover_bg, fg) = match kind {
-        BtnKind::Primary => (BLUE_80, BLUE_60, WHITE),
+        BtnKind::Primary => (BLUE, BLUE_60, WHITE),
         BtnKind::Ghost => (BLUE_10, BLUE_20, WHITE),
-        BtnKind::Danger => (RED_80, RED, WHITE),
-        BtnKind::Green => (GREEN_80, GREEN, WHITE),
+        BtnKind::Danger => (RED, RED_80, WHITE),
+        BtnKind::Green => (GREEN, GREEN_80, WHITE),
     };
     let mut el = div()
         .id(id.to_string())
         .w_full()
-        .h(px(38.))
+        .h(px(42.))
         .rounded(px(4.))
         .flex()
         .items_center()
@@ -160,28 +162,57 @@ pub fn switch(
     enabled: bool,
     on_toggle: Handler,
 ) -> AnyElement {
-    let track = if checked { GREEN } else { 0x4A5A6E };
-    let mut knob_row = div().w_full().flex().items_center().px(px(2.)).child(
-        div()
-            .size(px(20.))
-            .rounded_full()
-            .bg(rgb(WHITE))
-            .shadow_md(),
-    );
-    knob_row = if checked {
-        knob_row.justify_end()
-    } else {
-        knob_row.justify_start()
+    let lerp_hex = |a: u32, b: u32, t: f32| -> gpui::Hsla {
+        let ca = [
+            ((a >> 16) & 0xFF) as f32,
+            ((a >> 8) & 0xFF) as f32,
+            (a & 0xFF) as f32,
+        ];
+        let cb = [
+            ((b >> 16) & 0xFF) as f32,
+            ((b >> 8) & 0xFF) as f32,
+            (b & 0xFF) as f32,
+        ];
+        let mix = |i: usize| (ca[i] + (cb[i] - ca[i]) * t).round() as u32;
+        rgb((mix(0) << 16) | (mix(1) << 8) | mix(2)).into()
     };
+    let knob = div()
+        .absolute()
+        .top(px(3.))
+        .size(px(20.))
+        .rounded_full()
+        .bg(rgb(WHITE))
+        .shadow_md()
+        .with_animation(
+            ("switch-knob", checked as u64),
+            gpui::Animation::new(std::time::Duration::from_millis(180))
+                .with_easing(gpui::ease_in_out),
+            move |el, delta| {
+                let t = if checked { delta } else { 1.0 - delta };
+                el.left(px(2.0 + 24.0 * t))
+            },
+        );
+    let track = div()
+        .absolute()
+        .inset_0()
+        .rounded_full()
+        .with_animation(
+            ("switch-track", checked as u64),
+            gpui::Animation::new(std::time::Duration::from_millis(180))
+                .with_easing(gpui::ease_in_out),
+            move |el, delta| {
+                let t = if checked { delta } else { 1.0 - delta };
+                el.bg(lerp_hex(0x4A5A6E, GREEN, t))
+            },
+        )
+        .child(knob);
     let mut el = div()
         .id(id.to_string())
         .w(px(48.))
         .h(px(26.))
         .rounded_full()
-        .flex()
-        .items_center()
-        .bg(rgb(track))
-        .child(knob_row);
+        .relative()
+        .child(track);
     if enabled {
         el = el.cursor_pointer().on_mouse_up(
             MouseButton::Left,

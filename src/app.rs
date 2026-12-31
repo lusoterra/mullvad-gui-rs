@@ -265,6 +265,11 @@ pub struct MullvadApp {
     /// Last moment the map was used (wheel/drag/click/hover); the idle
     /// return flight triggers 10s after this.
     pub last_map_use: Instant,
+    /// Cursor is over the map (but not the panel): panel minimizes to a
+    /// strip while true, unless panel_hold was clicked.
+    pub map_hover: bool,
+    pub panel_hold: bool,
+    pub panel_bounds: Option<Bounds<Pixels>>,
     pub ticker_started: bool,
     pub features_expanded: bool,
 
@@ -394,6 +399,9 @@ impl MullvadApp {
             globe_cache: None,
             window_scale: 1.0,
             last_map_use: Instant::now(),
+            map_hover: false,
+            panel_hold: false,
+            panel_bounds: None,
             ticker_started: false,
             features_expanded: false,
             nav_serial: 0,
@@ -962,6 +970,14 @@ impl MullvadApp {
 
     pub fn on_map_drag_start(&mut self, ev: &MouseDownEvent, cx: &mut Context<Self>) {
         self.touch_map();
+        if self.panel_bounds.is_some_and(|b| {
+            ev.position.x >= b.left()
+                && ev.position.x < b.right()
+                && ev.position.y >= b.top()
+                && ev.position.y < b.bottom()
+        }) {
+            return;
+        }
         self.map_anim = None;
         let (lat, lon, _) = self.effective_camera();
         self.map_drag = Some((ev.position, lat, lon));
@@ -969,6 +985,30 @@ impl MullvadApp {
             self.globe_last = Some(ev.position);
         }
         cx.notify();
+    }
+
+    /// Every pointer move over the window funnels here: updates panel
+    /// hover state (minimize-on-hover), the idle timer, then drags.
+    pub fn on_map_mouse_move(&mut self, ev: &MouseMoveEvent, cx: &mut Context<Self>) {
+        let pos = ev.position;
+        let contains = |b: Option<Bounds<Pixels>>| {
+            b.is_some_and(|b| {
+                pos.x >= b.left() && pos.x < b.right() && pos.y >= b.top() && pos.y < b.bottom()
+            })
+        };
+        let in_map = contains(self.map_bounds);
+        if in_map {
+            self.touch_map();
+        }
+        let hover = in_map && !contains(self.panel_bounds);
+        if hover != self.map_hover {
+            self.map_hover = hover;
+            if !in_map {
+                self.panel_hold = false;
+            }
+            cx.notify();
+        }
+        self.on_map_drag_move(ev, cx);
     }
 
     pub fn on_map_drag_move(&mut self, ev: &MouseMoveEvent, cx: &mut Context<Self>) {
@@ -1035,6 +1075,11 @@ impl MullvadApp {
 
     pub fn on_map_click(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) {
         self.touch_map();
+        if self.panel_bounds.is_some_and(|b| {
+            pos.x >= b.left() && pos.x < b.right() && pos.y >= b.top() && pos.y < b.bottom()
+        }) {
+            return;
+        }
         let Some(bounds) = self.map_bounds else { return };
         let Some(list) = &self.relay_list else { return };
         let (clat, clon, zoom) = self.effective_camera();
@@ -1671,7 +1716,12 @@ impl gpui::Render for MullvadApp {
             .detach();
         }
         self.settle_map_animation();
-        if self.map_anim.is_some() {
+        if self.map_anim.is_some()
+            || matches!(
+                self.tunnel_state,
+                Some(TunnelState::Connecting { .. }) | Some(TunnelState::Disconnecting(_))
+            )
+        {
             window.request_animation_frame();
         }
         let nav_from = self.nav_from;
@@ -1700,7 +1750,7 @@ impl gpui::Render for MullvadApp {
             // is grabbed by the window, so moves keep arriving even when
             // the cursor leaves the map (or the window) mid-drag.
             .on_mouse_move(cx.listener(|this, ev, _, cx| {
-                this.on_map_drag_move(ev, cx);
+                this.on_map_mouse_move(ev, cx);
             }))
             .on_mouse_up(
                 gpui::MouseButton::Left,

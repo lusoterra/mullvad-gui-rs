@@ -41,7 +41,7 @@ fn feature_label(ind: &mullvad_types::features::FeatureIndicator) -> String {
         F::Shadowsocks => "Shadowsocks".into(),
         F::Quic => "QUIC".into(),
         F::Lwo => "LWO".into(),
-        F::LanSharing => "Local network sharing".into(),
+        F::LanSharing => "Allow LAN".into(),
         F::DnsContentBlockers => "DNS content blockers".into(),
         F::CustomDns => "Custom DNS".into(),
         F::ServerIpOverride => "Server IP override".into(),
@@ -594,6 +594,7 @@ impl MullvadApp {
         let connecting = ts
             .as_ref()
             .is_some_and(|t| matches!(t, TunnelState::Connecting { .. }));
+        let disconnecting = matches!(&ts, Some(TunnelState::Disconnecting(_)));
 
         // ----- Header (green when connected, like the official client) -----
         let mut header_children: Vec<AnyElement> = vec![
@@ -768,7 +769,7 @@ impl MullvadApp {
                     }),
                 )
                 .on_mouse_move(cx.listener(|this, ev, _, cx| {
-                    this.on_map_drag_move(ev, cx);
+                    this.on_map_mouse_move(ev, cx);
                 }))
                 .on_mouse_up(
                     MouseButton::Left,
@@ -809,7 +810,7 @@ impl MullvadApp {
                     }),
                 )
                 .on_mouse_move(cx.listener(|this, ev, _, cx| {
-                    this.on_map_drag_move(ev, cx);
+                    this.on_map_mouse_move(ev, cx);
                 }))
                 .on_mouse_up(
                     MouseButton::Left,
@@ -885,7 +886,48 @@ impl MullvadApp {
             _ => String::new(),
         };
 
+        let minimized = self.map_hover && !self.panel_hold;
         let mut panel_children: Vec<AnyElement> = vec![];
+        if minimized {
+            // Thin strip while hovering the map: status + location +
+            // down chevron; click anywhere on it to expand the panel.
+            panel_children.push(
+                div()
+                    .id("panel-strip")
+                    .w_full()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.))
+                    .cursor_pointer()
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(status_color))
+                            .child(status_text),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .truncate()
+                            .text_size(px(14.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(WHITE))
+                            .child(location_title.clone()),
+                    )
+                    .child(icon("icon-chevron-down", px(18.)).text_color(text_secondary()))
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.panel_hold = true;
+                            cx.notify();
+                        }),
+                    )
+                    .into_any_element(),
+            );
+        } else {
         panel_children.push(
             div()
                 .w_full()
@@ -907,9 +949,9 @@ impl MullvadApp {
                         .child(
                             icon(
                                 if self.features_expanded {
-                                    "icon-chevron-up"
-                                } else {
                                     "icon-chevron-down"
+                                } else {
+                                    "icon-chevron-up"
                                 },
                                 px(18.),
                             )
@@ -927,7 +969,6 @@ impl MullvadApp {
         );
         panel_children.push(
             div()
-                .pt(px(2.))
                 .text_size(px(17.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(rgb(WHITE))
@@ -958,36 +999,57 @@ impl MullvadApp {
                 panel_children.push(div().h(px(8.)).into_any_element());
                 panel_children.push(small_text(self.tr("Active features")).into_any_element());
                 let total = indicators.len();
-                let shown: Vec<_> = if self.features_expanded {
-                    indicators.iter().collect()
-                } else {
-                    indicators.iter().take(3).collect()
+                let labels: Vec<String> = indicators.iter().map(feature_label).collect();
+                // Single line only: fit a prefix into the panel inner
+                // width (~264px); the rest collapses into "+N more...".
+                let est_w = |t: &str| t.chars().count() as f32 * 7.0 + 18.0;
+                let more_label = |n: usize| {
+                    self.trf("%(amount)d more...", &[("amount", n.to_string())])
                 };
-                let mut pill_row: Vec<AnyElement> = shown
-                    .iter()
-                    .map(|ind| {
-                        let label = feature_label(ind);
-                        let target = feature_target(ind);
-                        pill(
-                            cx,
-                            &format!("pill-{label}"),
-                            &label,
-                            Some(handler(move |this, _, cx| {
-                                this.navigate(target.clone(), cx);
-                            })),
-                        )
-                    })
-                    .collect();
-                if !self.features_expanded && total > 3 {
+                let mut fit = 0usize;
+                let mut used = 0.0f32;
+                for (i, l) in labels.iter().enumerate() {
+                    let w = est_w(l) + if i > 0 { 6.0 } else { 0.0 };
+                    if used + w <= 264.0 {
+                        used += w;
+                        fit += 1;
+                    } else {
+                        break;
+                    }
+                }
+                if fit < total {
+                    loop {
+                        if fit == 0 {
+                            break;
+                        }
+                        let need = est_w(&more_label(total - fit)) + 6.0;
+                        if used + need <= 264.0 {
+                            break;
+                        }
+                        fit -= 1;
+                        used -= est_w(&labels[fit]) + 6.0;
+                    }
+                }
+                let mut pill_row: Vec<AnyElement> = Vec::new();
+                for (ind, label) in indicators[..fit].iter().zip(labels[..fit].iter()) {
+                    let target = feature_target(ind);
+                    pill_row.push(pill(
+                        cx,
+                        &format!("pill-{label}"),
+                        label,
+                        Some(handler(move |this, _, cx| {
+                            this.navigate(target.clone(), cx);
+                        })),
+                    ));
+                }
+                if fit < total {
+                    let expand = !self.features_expanded;
                     pill_row.push(pill(
                         cx,
                         "pill-more",
-                        &self.trf(
-                            "%(amount)d more...",
-                            &[("amount", (total - 3).to_string())],
-                        ),
-                        Some(handler(|this, _, cx| {
-                            this.features_expanded = true;
+                        &more_label(total - fit),
+                        Some(handler(move |this, _, cx| {
+                            this.features_expanded = expand;
                             cx.notify();
                         })),
                     ));
@@ -996,7 +1058,7 @@ impl MullvadApp {
                     div()
                         .flex()
                         .flex_row()
-                        .flex_wrap()
+                        .overflow_hidden()
                         .gap(px(6.))
                         .children(pill_row)
                         .into_any_element(),
@@ -1005,9 +1067,11 @@ impl MullvadApp {
             if self.features_expanded
                 && let Some(t) = &ts
             {
-                panel_children.push(divider().into_any_element());
-                panel_children.push(small_text(self.tr("Connection details")).into_any_element());
-                panel_children.push(body_text("WireGuard").into_any_element());
+                let mut det: Vec<AnyElement> = vec![
+                    divider().into_any_element(),
+                    small_text(self.tr("Connection details")).into_any_element(),
+                    body_text("WireGuard").into_any_element(),
+                ];
                 if let Some(ep) = t.endpoint() {
                     let in_addr = ep.entry_endpoint.as_ref().unwrap_or(&ep.endpoint).clone();
                     let mut out_lines =
@@ -1020,45 +1084,47 @@ impl MullvadApp {
                             out_lines.push(ip.to_string());
                         }
                     }
-                    panel_children.push(
+                    let row_label = |txt: String| {
+                        div()
+                            .w(px(76.))
+                            .flex_shrink_0()
+                            .truncate()
+                            .text_size(px(12.))
+                            .text_color(a(WHITE, 0.85))
+                            .child(txt)
+                    };
+                    det.push(
                         div()
                             .flex()
                             .flex_row()
+                            .items_center()
                             .gap(px(10.))
-                            .child(
-                                div()
-                                    .w(px(28.))
-                                    .text_size(px(12.))
-                                    .text_color(text_secondary())
-                                    .child(self.tr("In")),
-                            )
+                            .child(row_label(self.tr("In")))
                             .child(
                                 div()
                                     .flex_1()
+                                    .min_w(px(0.))
+                                    .truncate()
                                     .text_size(px(13.))
                                     .text_color(rgb(WHITE))
                                     .child(format!("{} {}", in_addr.address, in_addr.protocol)),
                             )
                             .into_any_element(),
                     );
-                    panel_children.push(
+                    det.push(
                         div()
                             .flex()
                             .flex_row()
+                            .items_start()
                             .gap(px(10.))
+                            .child(row_label(self.tr("Out")))
                             .child(
-                                div()
-                                    .w(px(28.))
-                                    .text_size(px(12.))
-                                    .text_color(text_secondary())
-                                    .child(self.tr("Out")),
-                            )
-                            .child(
-                                div().flex_1().flex().flex_col().children(
+                                div().flex_1().min_w(px(0.)).flex().flex_col().children(
                                     out_lines
                                         .into_iter()
                                         .map(|l| {
                                             div()
+                                                .truncate()
                                                 .text_size(px(13.))
                                                 .text_color(rgb(WHITE))
                                                 .child(l)
@@ -1070,10 +1136,21 @@ impl MullvadApp {
                             .into_any_element(),
                     );
                 }
+                panel_children.push(
+                    div()
+                        .flex_1()
+                        .min_h(px(0.))
+                        .overflow_hidden()
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.))
+                        .children(det)
+                        .into_any_element(),
+                );
             }
         }
 
-        panel_children.push(div().h(px(10.)).into_any_element());
+        panel_children.push(div().h(px(8.)).into_any_element());
         panel_children.push(
             div()
                 .flex()
@@ -1142,22 +1219,50 @@ impl MullvadApp {
             );
         }
 
+        }
         let panel_bg: Hsla = rgb(0x101823).into();
+        // Official panel: 12px radius, dark translucent (no backdrop
+        // blur in GPUI, so alpha approximates it), max height leaves a
+        // gap under the header instead of touching it.
+        let panel_alpha = if self.features_expanded { 0.85 } else { 0.62 };
         let panel = div()
             .absolute()
-            .left(px(8.))
-            .right(px(8.))
-            .bottom(px(8.))
-            .rounded(px(8.))
+            .left(px(12.))
+            .right(px(12.))
+            .bottom(px(12.))
+            .rounded(px(12.))
             .border_1()
             .border_color(a(WHITE, 0.08))
-            .bg(panel_bg.alpha(0.82))
-            .px(px(12.))
-            .py(px(10.))
+            .bg(panel_bg.alpha(panel_alpha))
+            .px(px(16.))
+            .py(px(14.))
+            .max_h(px(f32::from(bounds.size.height) - 28.))
             .flex()
             .flex_col()
-            .gap(px(6.))
+            .gap(px(5.))
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .child(crate::map::bounds_canvas(cx.entity().downgrade())),
+            )
             .children(panel_children);
+
+        let map_area = if connecting || disconnecting {
+            let phase = ((elapsed % 900.0) / 900.0) as f32;
+            map_area.child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .top(px(94.))
+                    .flex()
+                    .justify_center()
+                    .child(crate::map::spinner_overlay(phase, px(38.))),
+            )
+        } else {
+            map_area
+        };
 
         div()
             .size_full()
