@@ -1003,14 +1003,14 @@ impl MullvadApp {
         let new_zoom = (cz * factor).clamp(1.0, 14.0);
         // Zoom toward the cursor when we know the map bounds.
         if let Some(b) = self.map_bounds {
-            let scale_x_old = b.size.width / 360.0 * cz as f32;
-            let scale_y_old = b.size.height / 180.0 * cz as f32;
+            let scale_x_old = crate::map::view_scale(b, cz);
+            let scale_y_old = scale_x_old;
             let cx0 = b.left() + b.size.width / 2.0;
             let cy0 = b.top() + b.size.height / 2.0;
             let dlon = f32::from(ev.position.x - cx0) / f32::from(scale_x_old);
             let dlat = -f32::from(ev.position.y - cy0) / f32::from(scale_y_old);
-            let scale_x_new = b.size.width / 360.0 * new_zoom as f32;
-            let scale_y_new = b.size.height / 180.0 * new_zoom as f32;
+            let scale_x_new = crate::map::view_scale(b, new_zoom);
+            let scale_y_new = scale_x_new;
             let nlon = clon as f32 + dlon - f32::from(ev.position.x - cx0) / f32::from(scale_x_new);
             let nlat = clat as f32 + dlat + f32::from(ev.position.y - cy0) / f32::from(scale_y_new);
             self.goal_lon = ((nlon as f64 + 540.0) % 360.0) - 180.0;
@@ -1119,8 +1119,8 @@ impl MullvadApp {
             return;
         }
         let Some(b) = self.map_bounds else { return };
-        let scale_x = b.size.width / 360.0 * self.map_zoom as f32;
-        let scale_y = b.size.height / 180.0 * self.map_zoom as f32;
+        let scale_x = crate::map::view_scale(b, self.map_zoom);
+        let scale_y = scale_x;
         if scale_x == px(0.) || scale_y == px(0.) {
             return;
         }
