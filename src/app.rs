@@ -256,8 +256,9 @@ pub struct MullvadApp {
     /// location); the start of the hop chain on the 3D globe, mirroring
     /// Android's `offlineLocation`.
     pub offline_location: Option<(f64, f64)>,
-    /// Lat/lon currently grabbed by an in-progress globe drag.
-    pub globe_grab: Option<(f64, f64)>,
+    /// Surface point (world unit vector) currently grabbed by an
+    /// in-progress globe drag.
+    pub globe_grab: Option<crate::globe::Vec3>,
     /// Cached rasterized globe frame, keyed by quantized camera + size.
     pub globe_cache: Option<(GlobeCacheKey, std::sync::Arc<gpui::RenderImage>)>,
     pub window_scale: f32,
@@ -958,7 +959,7 @@ impl MullvadApp {
         {
             self.globe_grab = self
                 .globe_camera()
-                .unproject(ev.position, b, crate::map::CENTER_Y_FRAC);
+                .unproject_vec3(ev.position, b, crate::map::CENTER_Y_FRAC);
         }
         cx.notify();
     }
@@ -968,23 +969,33 @@ impl MullvadApp {
             return;
         };
         if self.use_globe() {
-            // Rotate the globe so the grabbed surface point follows the
-            // cursor: shift the camera center by the (incremental) lat/lon
-            // drift of the cursor ray across the sphere.
+            // Trackball drag: rotate the camera center by the shortest arc
+            // taking the previously grabbed surface point to the point now
+            // under the cursor. World vectors are camera-invariant, so
+            // this stays stable near the poles (lat/lon deltas do not).
             let Some(b) = self.map_bounds else { return };
             let cam = crate::globe::GlobeCamera {
                 center_lat: self.map_center_lat,
                 center_lon: self.map_center_lon,
                 dist: crate::globe::dist_for_zoom(self.map_zoom),
             };
-            let now = cam.unproject(ev.position, b, crate::map::CENTER_Y_FRAC);
+            let now = cam.unproject_vec3(ev.position, b, crate::map::CENTER_Y_FRAC);
             match (self.globe_grab, now) {
-                (Some(grab), Some(now)) => {
-                    let dlat = now.0 - grab.0;
-                    let dlon = ((now.1 - grab.1 + 540.0) % 360.0) - 180.0;
-                    self.map_center_lat =
-                        (self.map_center_lat - dlat).clamp(-85.0, 85.0);
-                    self.map_center_lon -= dlon;
+                (Some(prev), Some(now)) => {
+                    let center =
+                        crate::globe::lat_lon_to_vec3(self.map_center_lat, self.map_center_lon);
+                    let rotated = crate::globe::track_center(
+                        center,
+                        crate::globe::dist_for_zoom(self.map_zoom),
+                        b,
+                        crate::map::CENTER_Y_FRAC,
+                        ev.position,
+                        prev,
+                        now,
+                    );
+                    let (lat, lon) = crate::globe::vec3_to_lat_lon(rotated);
+                    self.map_center_lat = lat.clamp(-85.0, 85.0);
+                    self.map_center_lon = lon;
                     self.globe_grab = Some(now);
                 }
                 (None, Some(now)) => self.globe_grab = Some(now),
