@@ -62,8 +62,20 @@ pub fn icon_btn(
     size: Pixels,
     on_click: Handler,
 ) -> AnyElement {
+    icon_btn_with_id(cx, name, name, size, on_click)
+}
+
+/// Like `icon_btn` but with an explicit element id, for screens that
+/// show the same icon more than once (element ids must stay unique).
+pub fn icon_btn_with_id(
+    cx: &mut Context<MullvadApp>,
+    id: &str,
+    name: &str,
+    size: Pixels,
+    on_click: Handler,
+) -> AnyElement {
     div()
-        .id(sid(name))
+        .id(sid(id))
         .size(px(32.))
         .flex()
         .items_center()
@@ -503,7 +515,10 @@ pub fn toggle_row(
     enabled: bool,
     on_toggle: Handler,
 ) -> Stateful<Div> {
-    let switch_el = switch(cx, id, checked, enabled, on_toggle);
+    // The row and the switch are separate stateful elements and must
+    // not share an id: duplicate ids corrupt GPUI's element state and
+    // the switch stops receiving mouse events.
+    let switch_el = switch(cx, &format!("{id}-switch"), checked, enabled, on_toggle);
     setting_row(id, row_label(title, subtitle), switch_el, None, cx)
 }
 

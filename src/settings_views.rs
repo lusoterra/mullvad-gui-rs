@@ -6,8 +6,9 @@ use std::net::{IpAddr, SocketAddr};
 use std::str::FromStr;
 
 use gpui::{
-    AnyElement, Context, Div, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    Styled, div, img, linear_color_stop, linear_gradient, px, rgb,
+    AnyElement, Context, Div, Hsla, InteractiveElement, IntoElement, MouseButton,
+    ParentElement,
+    Styled, div, img, linear_color_stop, linear_gradient, prelude::FluentBuilder, px, rgb,
 };
 use mullvad_types::access_method::{AccessMethod, AccessMethodSetting};
 use mullvad_types::constraints::Constraint;
@@ -981,82 +982,162 @@ impl MullvadApp {
         let mut children: Vec<AnyElement> = vec![section_title("DAITA").into_any_element()];
         if daita.enabled && multihop_on {
             children.push(
-                info_banner(
-                    &self.tr("Multihop is being used to enable DAITA for your selected location"),
-                    "info",
-                )
-                .into_any_element(),
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(icon("icon-info-circle", px(16.)).text_color(text_secondary()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .text_size(px(12.))
+                            .text_color(text_secondary())
+                            .child(self.tr(
+                                "Multihop is being used to enable DAITA for your selected location",
+                            )),
+                    )
+                    .into_any_element(),
             );
         }
-        children.push(
-            div()
-                .flex()
-                .justify_center()
-                .py(px(8.))
-                .child(
-                    img(if daita.enabled {
-                        "images/daita-on-illustration.svg"
-                    } else {
-                        "images/daita-off-illustration.svg"
-                    })
-                    .w(px(220.)),
-                )
-                .into_any_element(),
-        );
-        children.push(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(6.))
-                .children(vec![
-                    body_text(
-                        "DAITA (Defence against AI-guided Traffic Analysis) hides patterns                          in your encrypted VPN traffic.",
-                    )
-                    .into_any_element(),
-                    small_text(
-                        "By using sophisticated AI it’s possible to analyze the traffic of                          data packets going in and out of your device (even if the traffic                          is encrypted).",
-                    )
-                    .into_any_element(),
-                    small_text(
-                        "If an observer monitors these data packets, DAITA makes it                          significantly harder for them to identify which websites you are                          visiting or with whom you are communicating.",
-                    )
-                    .into_any_element(),
-                    small_text(
-                        "DAITA does this by carefully adding network noise and making all                          network packets the same size.",
-                    )
-                    .into_any_element(),
-                    small_text(
-                        "Not all our servers are DAITA-enabled. Therefore, we use multihop                          automatically to enable DAITA with any server.",
-                    )
-                    .into_any_element(),
-                    small_text(
-                        "Attention: This increases network traffic and will also negatively                          affect speed, latency, and battery usage. Use with caution on                          limited plans.",
-                    )
-                    .into_any_element(),
-                ])
-                .into_any_element(),
-        );
-        children.push(div().h(px(8.)).into_any_element());
+
+        // Information carousel, mirroring the official DAITA view: two
+        // slides with Mullvad's own illustrations and the upstream
+        // copy, prev/next controls and position dots.
+        let slide = self.daita_slide % 2;
+        let mut slide_texts: Vec<&str> = Vec::new();
+        if slide == 0 {
+            slide_texts.push(
+                "Attention: This increases network traffic and will also negatively affect \
+                 speed, latency, and battery usage. Use with caution on limited plans.",
+            );
+            slide_texts.push(
+                "DAITA (Defence against AI-guided Traffic Analysis) hides patterns in your \
+                 encrypted VPN traffic.",
+            );
+            slide_texts.push(
+                "By using sophisticated AI it\u{2019}s possible to analyze the traffic of data \
+                 packets going in and out of your device (even if the traffic is encrypted).",
+            );
+        } else {
+            slide_texts.push(
+                "If an observer monitors these data packets, DAITA makes it significantly \
+                 harder for them to identify which websites you are visiting or with whom \
+                 you are communicating.",
+            );
+            slide_texts.push(
+                "DAITA does this by carefully adding network noise and making all network \
+                 packets the same size.",
+            );
+            slide_texts.push(
+                "Not all our servers are DAITA-enabled. Therefore, we use multihop \
+                 automatically to enable DAITA with any server.",
+            );
+        }
+        let slide_els: Vec<AnyElement> = slide_texts
+            .iter()
+            .map(|t| {
+                div()
+                    .text_size(px(13.))
+                    .line_height(px(19.))
+                    .text_color(rgb(CHALK))
+                    .child(self.tr(t))
+                    .into_any_element()
+            })
+            .collect();
+        let next_slide = (slide + 1) % 2;
+        let prev_slide = (slide + 2 - 1) % 2;
         children.push(
             div()
                 .w_full()
                 .rounded(px(8.))
-                .bg(rgb(BLUE_20))
-                .px(px(16.))
-                .py(px(14.))
+                .bg(rgb(BLUE_10))
+                .p(px(12.))
                 .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
+                .flex_col()
+                .gap(px(10.))
                 .child(
                     div()
-                        .text_size(px(15.))
-                        .text_color(rgb(WHITE))
-                        .child(self.tr("Enable")),
+                        .flex()
+                        .justify_center()
+                        .child(
+                            img(if slide == 0 {
+                                "images/daita-off-illustration.svg"
+                            } else {
+                                "images/daita-on-illustration.svg"
+                            })
+                            .h(px(96.)),
+                        )
+                        .into_any_element(),
                 )
-                .child(switch(
+                .children(slide_els)
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_center()
+                        .gap(px(10.))
+                        .child(icon_btn_with_id(
+                            cx,
+                            "daita-prev",
+                            "icon-chevron-left",
+                            px(18.),
+                            handler(move |this, _, cx| {
+                                this.daita_slide = prev_slide;
+                                cx.notify();
+                            }),
+                        ))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .gap(px(4.))
+                                .child(if slide == 0 {
+                                    div().size(px(6.)).rounded_full().bg(rgb(WHITE)).into_any_element()
+                                } else {
+                                    div()
+                                        .size(px(6.))
+                                        .rounded_full()
+                                        .bg(a(WHITE, 0.3))
+                                        .into_any_element()
+                                })
+                                .child(if slide == 1 {
+                                    div().size(px(6.)).rounded_full().bg(rgb(WHITE)).into_any_element()
+                                } else {
+                                    div()
+                                        .size(px(6.))
+                                        .rounded_full()
+                                        .bg(a(WHITE, 0.3))
+                                        .into_any_element()
+                                }),
+                        )
+                        .child(icon_btn_with_id(
+                            cx,
+                            "daita-next",
+                            "icon-chevron-right",
+                            px(18.),
+                            handler(move |this, _, cx| {
+                                this.daita_slide = next_slide;
+                                cx.notify();
+                            }),
+                        ))
+                        .into_any_element(),
+                )
+                .into_any_element(),
+        );
+
+        // The switches in one contiguous card, official style.
+        let direct_only = !daita.use_multihop_if_necessary;
+        let mut toggle_card: Vec<AnyElement> = Vec::new();
+        toggle_card.push(
+            setting_row(
+                "daita-enable",
+                row_label(&self.tr("Enable"), None),
+                switch(
                     cx,
-                    "daita-enable",
+                    "daita-enable-switch",
                     daita.enabled,
                     true,
                     handler(|this, _, cx| {
@@ -1073,31 +1154,19 @@ impl MullvadApp {
                         }
                         cx.notify();
                     }),
-                ))
-                .into_any_element(),
+                ),
+                None,
+                cx,
+            )
+            .into_any_element(),
         );
-        let direct_only = !daita.use_multihop_if_necessary;
-        children.push(
-            div()
-                .w_full()
-                .rounded(px(8.))
-                .bg(rgb(BLUE_20))
-                .px(px(16.))
-                .py(px(14.))
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .opacity(if daita.enabled { 1.0 } else { 0.45 })
-                .child(
-                    div()
-                        .text_size(px(15.))
-                        .text_color(rgb(WHITE))
-                        .child(self.tr("Direct only")),
-                )
-                .child(switch(
+        toggle_card.push(
+            setting_row(
+                "daita-direct-only",
+                row_label(&self.tr("Direct only"), None),
+                switch(
                     cx,
-                    "daita-direct-only",
+                    "daita-direct-only-switch",
                     direct_only,
                     daita.enabled,
                     handler(|this, _, cx| {
@@ -1114,14 +1183,48 @@ impl MullvadApp {
                         }
                         cx.notify();
                     }),
-                ))
-                .into_any_element(),
-        );
-        children.push(
-            small_text(
-                "By enabling “Direct only” you will have to manually select a server that                  is DAITA-enabled. This can cause you to end up in a blocked state until                  you have selected a compatible server in the “Select location” view.",
+                ),
+                None,
+                cx,
             )
             .into_any_element(),
+        );
+        children.push(
+            div()
+                .w_full()
+                .rounded(px(8.))
+                .bg(rgb(BLUE_20))
+                .px(px(4.))
+                .py(px(4.))
+                .flex()
+                .flex_col()
+                .when(direct_only && daita.enabled, |card| {
+                    card.child(
+                        div()
+                            .mx(px(12.))
+                            .child(divider())
+                            .child(
+                                div()
+                                    .px(px(0.))
+                                    .py(px(10.))
+                                    .text_size(px(12.))
+                                    .line_height(px(17.))
+                                    .text_color(text_secondary())
+                                    .child(self.trf(
+                                        "By enabling \u{201c}%(directOnly)s\u{201d} you will have to \
+                                         manually select a server that is %(daita)s-enabled. This can cause you \
+                                         to end up in a blocked state until you have selected a compatible \
+                                         server in the \u{201c}Select location\u{201d} view.",
+                                        &[
+                                            ("daita", "DAITA".into()),
+                                            ("directOnly", self.tr("Direct only")),
+                                        ],
+                                    )),
+                            ),
+                    )
+                })
+                .children(toggle_card)
+                .into_any_element(),
         );
         children.extend(self.with_banner(Vec::new()));
         self.scaffold(cx, "DAITA", children)
@@ -1356,34 +1459,18 @@ impl MullvadApp {
     pub fn split_tunneling_view(&mut self, cx: &mut Context<Self>) -> Div {
         let mut children: Vec<AnyElement> = Vec::new();
         children.extend(self.with_banner(Vec::new()));
+        // Official Linux copy: launch an app from the list to run it
+        // outside the tunnel. (The daemon-side `mullvad-exclude`
+        // command keeps working independently of this view.)
         children.push(
-            info_banner(
-                "Tip: launching apps from here works, but starting them with the \
-                 `mullvad-exclude` binary is more reliable, for example \
-                 `mullvad-exclude firefox` from a terminal. Apps launched that way keep \
-                 bypassing the VPN for as long as they are running.",
-                "info",
-            )
+            body_text(self.tr(
+                "Click on an app to launch it. Its traffic will bypass the VPN tunnel \
+                 until you close it.",
+            ))
             .into_any_element(),
         );
         children.push(
-            div()
-                .flex()
-                .flex_row()
-                .gap(px(8.))
-                .pt(px(10.))
-                .child(button(
-                    cx,
-                    "split-clear",
-                    "Clear all excluded apps",
-                    BtnKind::Ghost,
-                    true,
-                    handler(|this, _, cx| {
-                        this.send(DaemonCmd::ClearSplitTunnelProcesses);
-                        this.send(DaemonCmd::GetSplitTunnelProcesses);
-                        cx.notify();
-                    }),
-                ))
+            small_text("Tip: the mullvad-exclude command works too: mullvad-exclude firefox")
                 .into_any_element(),
         );
         children.push(div().h(px(10.)).into_any_element());

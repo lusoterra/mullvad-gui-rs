@@ -82,7 +82,6 @@ pub enum DaemonCmd {
     ResetRotationInterval,
     GetSplitTunnelProcesses,
     RemoveSplitTunnelProcess(i32),
-    ClearSplitTunnelProcesses,
     ClearMigrationMessage,
     FetchVersionInfo,
     GetWwwAuthToken,
@@ -571,12 +570,6 @@ async fn execute(
         },
         DaemonCmd::RemoveSplitTunnelProcess(pid) => {
             fire!(client.remove_split_tunnel_process(pid), "Include process")
-        }
-        DaemonCmd::ClearSplitTunnelProcesses => {
-            fire!(
-                client.clear_split_tunnel_processes(),
-                "Clear split tunneling"
-            )
         }
         DaemonCmd::ClearMigrationMessage => match raw_clear_migration().await {
             Ok(()) => Ok(()),

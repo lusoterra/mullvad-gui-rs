@@ -289,6 +289,8 @@ pub struct MullvadApp {
     pub offline_label: Option<String>,
     pub ticker_started: bool,
     pub features_expanded: bool,
+    /// DAITA information carousel slide (0/1).
+    pub daita_slide: u8,
     /// Blurred panel backdrop keyed by the globe frame + panel rect.
     pub panel_blur_cache: Option<(GlobeCacheKey, [i64; 4], std::sync::Arc<gpui::RenderImage>)>,
 
@@ -441,6 +443,7 @@ impl MullvadApp {
             offline_label: None,
             ticker_started: false,
             features_expanded: false,
+            daita_slide: 0,
             nav_serial: 0,
             nav_kind: NavKind::Show,
             nav_prev: Some(Screen::Launch),
