@@ -1122,15 +1122,15 @@ impl MullvadApp {
             center_lon: clon,
             dist: crate::globe::dist_for_zoom(zoom),
         };
+        let proj = crate::globe::GlobeProjector::new(
+            &globe_cam,
+            bounds,
+            crate::map::CENTER_Y_FRAC,
+        );
         let mut best: Option<(f32, f64, f64, LocationConstraint)> = None;
         for country in &list.countries {
             for city in &country.cities {
-                let Some(p) = globe_cam.project_lat_lon(
-                    city.latitude,
-                    city.longitude,
-                    bounds,
-                    crate::map::CENTER_Y_FRAC,
-                ) else {
+                let Some(p) = proj.project_lat_lon(city.latitude, city.longitude) else {
                     continue;
                 };
                 let dx = f32::from(p.x - pos.x);

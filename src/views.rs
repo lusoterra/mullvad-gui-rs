@@ -748,7 +748,7 @@ impl MullvadApp {
             // Supersample: reported scale can lag the compositor's, and
             // a 1x frame upscaled on HiDPI looks blurry when zoomed in.
             let mut scale = if moving {
-                1.5
+                1.25
             } else {
                 self.window_scale.clamp(1.0, 2.0).max(2.0)
             };

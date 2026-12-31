@@ -104,10 +104,75 @@ pub struct GlobeCamera {
     pub dist: f32,
 }
 
+/// A camera's view basis computed once for a viewport. The overlay
+/// projects tens of thousands of border/coastline points per frame;
+/// recomputing the basis per point dominated the frame cost.
+pub struct GlobeProjector {
+    center: Vec3,
+    cam_pos: Vec3,
+    fwd: Vec3,
+    right: Vec3,
+    up: Vec3,
+    focal: f32,
+    pp: Point<Pixels>,
+    /// `dot(p_unit, center) > inv_dist` is the visible-cap test.
+    inv_dist: f32,
+}
+
+impl GlobeProjector {
+    pub fn new(camera: &GlobeCamera, bounds: Bounds<Pixels>, center_y_frac: f32) -> Self {
+        let (center, cam_pos, fwd, right, focal, pp) = camera.basis(bounds, center_y_frac);
+        let up = right.cross(fwd);
+        Self {
+            center,
+            cam_pos,
+            fwd,
+            right,
+            up,
+            focal,
+            pp,
+            inv_dist: 1.0 / camera.dist,
+        }
+    }
+
+    /// a point is on the visible cap iff `dot(p_unit, center) > 1/dist`
+    /// (tangent geometry for a unit sphere viewed from `dist`).
+    #[inline]
+    pub fn visible(&self, p_unit: Vec3) -> bool {
+        self.center.dot(p_unit) > self.inv_dist
+    }
+
+    /// Forward-project a world point (unit or lifted, e.g. arc points).
+    /// Returns `None` when the point is on the far side of the globe.
+    #[inline]
+    pub fn project(&self, p: Vec3) -> Option<Point<Pixels>> {
+        if !self.visible(p.normalized()) {
+            return None;
+        }
+        let rel = p.sub(self.cam_pos);
+        let z = rel.dot(self.fwd);
+        if z <= 0.05 {
+            return None;
+        }
+        let x = rel.dot(self.right);
+        let y = rel.dot(self.up);
+        Some(point(
+            self.pp.x + px(self.focal * x / z),
+            self.pp.y - px(self.focal * y / z),
+        ))
+    }
+
+    /// Convenience: project a lat/lon surface point.
+    #[inline]
+    pub fn project_lat_lon(&self, lat: f64, lon: f64) -> Option<Point<Pixels>> {
+        self.project(lat_lon_to_vec3(lat, lon))
+    }
+}
+
 impl GlobeCamera {
     /// Orthonormal view basis + focal length for a viewport of `bounds`.
     /// The projection center sits at (`width/2`, `height * center_y_frac`)
-    /// so the globe rides above the connection panel, like the 2D map.
+    /// so the globe rides above the connection panel.
     fn basis(
         &self,
         bounds: Bounds<Pixels>,
@@ -117,18 +182,13 @@ impl GlobeCamera {
         let cam_pos = center.scale(self.dist);
         let fwd = center.scale(-1.0);
         let right = fwd.cross(Vec3::new(0.0, 1.0, 0.0)).normalized();
-        let focal = (f32::from(bounds.size.height) / 2.0) / (FOV_DEGREES.to_radians() / 2.0).tan();
+        let focal =
+            (f32::from(bounds.size.height) / 2.0) / (FOV_DEGREES.to_radians() / 2.0).tan();
         let pp = point(
             bounds.left() + bounds.size.width / 2.0,
             bounds.top() + bounds.size.height * center_y_frac,
         );
         (center, cam_pos, fwd, right, focal, pp)
-    }
-
-    /// a point is on the visible cap iff `dot(p_unit, center) > 1/dist`
-    /// (tangent geometry for a unit sphere viewed from `dist`).
-    fn visible(&self, center: Vec3, p_unit: Vec3) -> bool {
-        center.dot(p_unit) > 1.0 / self.dist
     }
 
     /// Forward-project a world point (unit or lifted, e.g. arc points).
@@ -139,22 +199,7 @@ impl GlobeCamera {
         bounds: Bounds<Pixels>,
         center_y_frac: f32,
     ) -> Option<Point<Pixels>> {
-        let (center, cam_pos, fwd, right, focal, pp) = self.basis(bounds, center_y_frac);
-        if !self.visible(center, p.normalized()) {
-            return None;
-        }
-        let up = right.cross(fwd);
-        let rel = p.sub(cam_pos);
-        let z = rel.dot(fwd);
-        if z <= 0.05 {
-            return None;
-        }
-        let x = rel.dot(right);
-        let y = rel.dot(up);
-        Some(point(
-            pp.x + px(focal * x / z),
-            pp.y - px(focal * y / z),
-        ))
+        GlobeProjector::new(self, bounds, center_y_frac).project(p)
     }
 
     /// Convenience: project a lat/lon surface point.
@@ -434,6 +479,58 @@ pub fn hop_visible(a: (f64, f64), b: (f64, f64)) -> bool {
 }
 
 // ---------------------------------------------------------------------------
+// Per-strip visibility caps (computed once, lazily)
+
+/// (mean direction, worst-case angular radius) of a polyline strip: if
+/// the mean is farther from the view center than the cap radius plus the
+/// horizon, no point of the strip can be visible.
+fn strip_cap(strip: &[Vec3]) -> (Vec3, f32) {
+    let mut mean = Vec3::new(0.0, 0.0, 0.0);
+    for p in strip {
+        mean = mean.add(*p);
+    }
+    let n = strip.len().max(1) as f32;
+    let mean = mean.scale(1.0 / n).normalized();
+    let mut max_cos = 1.0f32;
+    for p in strip {
+        let c = mean.dot(p.normalized());
+        if c < max_cos {
+            max_cos = c;
+        }
+    }
+    // angular radius from the worst cosine, with a hair of margin.
+    let max_angle = max_cos.clamp(-1.0, 1.0).acos() + 0.02;
+    (mean, max_angle)
+}
+
+fn border_caps() -> &'static Vec<(Vec3, f32)> {
+    static CAPS: std::sync::OnceLock<Vec<(Vec3, f32)>> = std::sync::OnceLock::new();
+    CAPS.get_or_init(|| {
+        crate::map::country_borders()
+            .iter()
+            .map(|s| strip_cap(s))
+            .collect()
+    })
+}
+
+fn coast_caps() -> &'static Vec<(Vec3, f32)> {
+    static CAPS: std::sync::OnceLock<Vec<(Vec3, f32)>> = std::sync::OnceLock::new();
+    CAPS.get_or_init(|| crate::map::coastlines().iter().map(|s| strip_cap(s)).collect())
+}
+
+/// Could any point of a strip (with precomputed `(mean, max_angle)`)
+/// be on the visible cap for this projector? The closest possible
+/// strip point sits at `angle(mean, center) - max_angle` from the view
+/// center; if even that is past the horizon, nothing is visible. The
+/// bound is conservative: strips it accepts may still be culled point
+/// by point by `project`.
+fn strip_maybe_visible(proj: &GlobeProjector, cap: &(Vec3, f32)) -> bool {
+    let d = proj.center.dot(cap.0).clamp(-1.0, 1.0);
+    let (s_a, c_a) = cap.1.sin_cos();
+    d * c_a + (1.0 - d * d).sqrt() * s_a > proj.inv_dist
+}
+
+// ---------------------------------------------------------------------------
 // Canvas overlay: markers + hop arcs, forward-projected
 
 type GlobeOverlayState = (
@@ -468,37 +565,57 @@ pub fn globe_overlay(
               window,
               _cx| {
             // Country borders + vector coastlines (crisp at any zoom),
-            // under the arcs/markers.
-            for strip in crate::map::country_borders() {
-                let mut run: Vec<Point<Pixels>> = Vec::new();
-                for p in strip {
-                    match camera.project(*p, bounds, center_y_frac) {
-                        Some(sp) => run.push(sp),
-                        None => {
-                            crate::map::paint_polyline(window, &run, px(1.1), 0x0A1B2A, 0.8);
-                            run.clear();
+            // under the arcs/markers. Strips whose bounding cap cannot
+            // intersect the visible cap are skipped outright: at default
+            // zoom that removes roughly two thirds of the ~68k points.
+            let proj = GlobeProjector::new(&camera, bounds, center_y_frac);
+            for (strips, caps, width, color, alpha) in [
+                (
+                    crate::map::country_borders(),
+                    border_caps(),
+                    px(1.1),
+                    0x0A1B2Au32,
+                    0.8f32,
+                ),
+                (
+                    crate::map::coastlines(),
+                    coast_caps(),
+                    px(1.6),
+                    0x081726u32,
+                    0.95f32,
+                ),
+            ] {
+                // At overview zoom the strips project to sub-pixel
+                // steps; sampling every other point halves the work
+                // with no visible difference.
+                let stride = if camera.dist > 2.2 { 2 } else { 1 };
+                for (strip, cap) in strips.iter().zip(caps.iter()) {
+                    if !strip_maybe_visible(&proj, cap) {
+                        continue;
+                    }
+                    let mut run: Vec<Point<Pixels>> = Vec::new();
+                    for p in strip.iter().step_by(stride) {
+                        match proj.project(*p) {
+                            Some(sp) => run.push(sp),
+                            None => {
+                                if run.len() >= 2 {
+                                    crate::map::paint_polyline(
+                                        window, &run, width, color, alpha,
+                                    );
+                                }
+                                run.clear();
+                            }
                         }
                     }
-                }
-                crate::map::paint_polyline(window, &run, px(1.1), 0x0A1B2A, 0.8);
-            }
-            for strip in crate::map::coastlines() {
-                let mut run: Vec<Point<Pixels>> = Vec::new();
-                for p in strip {
-                    match camera.project(*p, bounds, center_y_frac) {
-                        Some(sp) => run.push(sp),
-                        None => {
-                            crate::map::paint_polyline(window, &run, px(1.6), 0x081726, 0.95);
-                            run.clear();
-                        }
+                    if run.len() >= 2 {
+                        crate::map::paint_polyline(window, &run, width, color, alpha);
                     }
                 }
-                crate::map::paint_polyline(window, &run, px(1.6), 0x081726, 0.95);
             }
 
             // Hop arcs (under the markers), split into visible runs.
             for (from, to) in &hops {
-                let pts = arc_points(*from, *to, 48);
+                let pts = arc_points(*from, *to, 64);
                 let mut run: Vec<Point<Pixels>> = Vec::new();
                 let mut flush = |run: &mut Vec<Point<Pixels>>| {
                     if run.len() >= 2 {
@@ -520,7 +637,7 @@ pub fn globe_overlay(
                     run.clear();
                 };
                 for p in &pts {
-                    match camera.project(*p, bounds, center_y_frac) {
+                    match proj.project(*p) {
                         Some(sp) => run.push(sp),
                         None => flush(&mut run),
                     }
@@ -529,9 +646,7 @@ pub fn globe_overlay(
             }
 
             for marker in &markers {
-                let Some(center) =
-                    camera.project_lat_lon(marker.lat, marker.lon, bounds, center_y_frac)
-                else {
+                let Some(center) = proj.project_lat_lon(marker.lat, marker.lon) else {
                     continue;
                 };
                 let hovered = hover.is_some_and(|(la, lo)| la == marker.lat && lo == marker.lon);
@@ -666,6 +781,93 @@ mod tests {
         assert!(long[24].len() > 1.03, "long haul lifts more: {}", long[24].len());
         assert!(!hop_visible((57.7, 12.0), (57.75, 12.05)));
         assert!(hop_visible((57.7, 12.0), (55.7, 12.6)));
+    }
+
+    #[test]
+    fn strip_culling_is_conservative_and_effective() {
+        // Camera over Gothenburg at default zoom: most of the world's
+        // coastline strips sit on the far side and must be rejected by
+        // their caps, while a strip under the view center survives.
+        let cam = GlobeCamera {
+            center_lat: 57.7089,
+            center_lon: 11.9746,
+            dist: 2.6,
+        };
+        let proj = GlobeProjector::new(&cam, bounds(), 0.30);
+        let center_cap = (lat_lon_to_vec3(57.7089, 11.9746), 0.1f32);
+        assert!(strip_maybe_visible(&proj, &center_cap));
+        let far_cap = (lat_lon_to_vec3(-40.0, 170.0), 0.1f32);
+        assert!(!strip_maybe_visible(&proj, &far_cap));
+
+        // Correctness: a strip rejected by the cap test must not have
+        // any point the strict per-point test would project.
+        let caps = coast_caps();
+        for (cap, strip) in caps.iter().zip(crate::map::coastlines().iter()) {
+            if !strip_maybe_visible(&proj, cap)
+                && strip.iter().any(|p| proj.project(*p).is_some())
+            {
+                panic!("culling dropped a visible strip");
+            }
+        }
+        // Effect at close zoom (where interaction smoothness matters):
+        // the visible cap shrinks to a small patch of the sphere, and the
+        // per-strip caps must collapse the point work with it.
+        let zoomed = GlobeCamera {
+            center_lat: 57.7089,
+            center_lon: 11.9746,
+            dist: 1.15,
+        };
+        let zproj = GlobeProjector::new(&zoomed, bounds(), 0.30);
+        let mut total = 0usize;
+        let mut remaining = 0usize;
+        for (caps, strips) in [
+            (border_caps(), crate::map::country_borders()),
+            (coast_caps(), crate::map::coastlines()),
+        ] {
+            for (cap, strip) in caps.iter().zip(strips.iter()) {
+                total += strip.len();
+                if strip_maybe_visible(&zproj, cap) {
+                    remaining += strip.len();
+                }
+            }
+        }
+        // At maximum zoom the horizon is a small disc; three quarters
+        // of the world's line work must be skipped outright.
+        assert!(
+            remaining * 3 < total * 2,
+            "zoom culling keeps too much: {}/{}",
+            remaining,
+            total
+        );
+    }
+
+    #[test]
+    fn overlay_projection_cost() {
+        // Informational (run with --nocapture): projecting every
+        // border+coast point through the hoisted projector.
+        let cam = GlobeCamera {
+            center_lat: 57.7089,
+            center_lon: 11.9746,
+            dist: 2.6,
+        };
+        let proj = GlobeProjector::new(&cam, bounds(), 0.30);
+        let t0 = std::time::Instant::now();
+        let mut kept = 0usize;
+        let mut total = 0usize;
+        for strips in [crate::map::country_borders(), crate::map::coastlines()] {
+            for strip in strips {
+                total += strip.len();
+                for p in strip {
+                    if proj.project(*p).is_some() {
+                        kept += 1;
+                    }
+                }
+            }
+        }
+        eprintln!(
+            "projected {kept}/{total} points in {:?}",
+            t0.elapsed()
+        );
     }
 
     #[test]

@@ -182,12 +182,28 @@ fn main() {
         let ekey = |a: u32, b: u32| (a.min(b), a.max(b));
         let mut used: HashSet<(u32, u32)> = HashSet::new();
         let mut strips: Vec<Vec<u32>> = Vec::new();
+        // Bound each strip's great-circle span (~0.3 rad): the runtime
+        // culls whole strips by a bounding cap, and short strips make
+        // that cap tight. Coast detail is unchanged - adjacent strips
+        // share the split vertex.
+        const MAX_ARC: f32 = 0.3;
+        let chord = |i: u32, j: u32| -> f32 {
+            let p = positions_xyz[i as usize];
+            let q = positions_xyz[j as usize];
+            let d = [
+                (p[0] - q[0]) * (p[0] - q[0]),
+                (p[1] - q[1]) * (p[1] - q[1]),
+                (p[2] - q[2]) * (p[2] - q[2]),
+            ];
+            (d[0] + d[1] + d[2]).sqrt()
+        };
         for &(a, b) in &boundary {
             if used.contains(&ekey(a, b)) {
                 continue;
             }
             used.insert(ekey(a, b));
             let mut strip = vec![a, b];
+            let mut arc = chord(a, b);
             let (mut prev, mut cur) = (a, b);
             loop {
                 let next = adj.get(&cur).and_then(|ns| {
@@ -198,10 +214,17 @@ fn main() {
                 match next {
                     Some(n) => {
                         used.insert(ekey(cur, n));
+                        let step = chord(cur, n);
+                        if arc + step > MAX_ARC && strip.len() >= 2 {
+                            strips.push(std::mem::take(&mut strip));
+                            strip = vec![cur];
+                            arc = 0.0;
+                        }
                         strip.push(n);
+                        arc += step;
                         prev = cur;
                         cur = n;
-                        if cur == strip[0] {
+                        if cur == a {
                             break;
                         }
                     }
@@ -269,6 +292,8 @@ fn main() {
                     };
                     let mut run: Vec<[f32; 3]> = Vec::new();
                     let mut prev_lon: Option<f64> = None;
+                    let mut arc = 0.0f32;
+                    let mut last_pt: Option<[f32; 3]> = None;
                     for c in coords {
                         let (Some(lon), Some(lat)) = (c[0].as_f64(), c[1].as_f64()) else {
                             continue;
@@ -278,15 +303,32 @@ fn main() {
                             && run.len() >= 2
                         {
                             strips.push(std::mem::take(&mut run));
+                            arc = 0.0;
+                            last_pt = None;
                         }
                         prev_lon = Some(lon);
                         let phi = (lat as f32).to_radians();
                         let theta = (lon as f32).to_radians();
-                        run.push([
+                        let pt = [
                             phi.cos() * theta.sin(),
                             phi.sin(),
                             phi.cos() * theta.cos(),
-                        ]);
+                        ];
+                        if let Some(l) = last_pt {
+                            let d = [
+                                (l[0] - pt[0]) * (l[0] - pt[0]),
+                                (l[1] - pt[1]) * (l[1] - pt[1]),
+                                (l[2] - pt[2]) * (l[2] - pt[2]),
+                            ];
+                            let step = (d[0] + d[1] + d[2]).sqrt();
+                            if arc + step > 0.3 && run.len() >= 2 {
+                                strips.push(std::mem::take(&mut run));
+                                arc = 0.0;
+                            }
+                            arc += step;
+                        }
+                        last_pt = Some(pt);
+                        run.push(pt);
                     }
                     if run.len() >= 2 {
                         strips.push(run);
