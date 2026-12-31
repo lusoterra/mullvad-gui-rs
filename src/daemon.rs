@@ -89,6 +89,7 @@ pub enum DaemonCmd {
     StartAppUpgradeEvents,
     AppUpgrade,
     AppUpgradeAbort,
+    RefreshSnapshot,
     StartLogStream,
     StopLogStream,
 }
@@ -159,6 +160,45 @@ pub fn spawn_bridge() -> (CmdTx, EventRx) {
     (cmd_tx, event_rx)
 }
 
+/// Fetch the full daemon state snapshot and deliver it as ordinary daemon
+/// events. Used on (re)connect and when a fresh window is (re)created.
+async fn send_snapshot(
+    client: &mut MullvadProxyClient,
+    event_tx: &mpsc::UnboundedSender<UiEvent>,
+) {
+    if let Ok(state) = client.get_tunnel_state().await {
+        let _ = event_tx.send(UiEvent::Daemon(DaemonEvent::TunnelState(state)));
+    }
+    if let Ok(settings) = client.get_settings().await {
+        let _ = event_tx.send(UiEvent::Daemon(DaemonEvent::Settings(settings)));
+    }
+    if let Ok(list) = client.get_relay_locations().await {
+        let _ = event_tx.send(UiEvent::Daemon(DaemonEvent::RelayList(list)));
+    }
+    if let Ok(info) = client.get_version_info().await {
+        let _ = event_tx.send(UiEvent::Daemon(DaemonEvent::AppVersionInfo(info)));
+    }
+    if let Ok(v) = client.get_current_version().await {
+        let _ = event_tx.send(UiEvent::DaemonVersion(v));
+    }
+    if let Ok(device) = client.get_device().await {
+        let _ = event_tx.send(UiEvent::Daemon(DaemonEvent::Device(
+            mullvad_types::device::DeviceEvent {
+                cause: mullvad_types::device::DeviceEventCause::Updated,
+                new_state: device,
+            },
+        )));
+    }
+    match client.get_account_history().await {
+        Ok(h) => {
+            let _ = event_tx.send(UiEvent::AccountHistory(Ok(h.map(|a| a.to_string()))));
+        }
+        Err(e) => {
+            let _ = event_tx.send(UiEvent::AccountHistory(Err(err_string(&e))));
+        }
+    }
+}
+
 async fn run(
     mut cmd_rx: mpsc::UnboundedReceiver<DaemonCmd>,
     event_tx: mpsc::UnboundedSender<UiEvent>,
@@ -187,38 +227,7 @@ async fn run(
 
         let _ = event_tx.send(UiEvent::DaemonConnected);
 
-        // Initial snapshot, delivered as ordinary daemon events.
-        if let Ok(state) = client.get_tunnel_state().await {
-            let _ = event_tx.send(UiEvent::Daemon(DaemonEvent::TunnelState(state)));
-        }
-        if let Ok(settings) = client.get_settings().await {
-            let _ = event_tx.send(UiEvent::Daemon(DaemonEvent::Settings(settings)));
-        }
-        if let Ok(list) = client.get_relay_locations().await {
-            let _ = event_tx.send(UiEvent::Daemon(DaemonEvent::RelayList(list)));
-        }
-        if let Ok(info) = client.get_version_info().await {
-            let _ = event_tx.send(UiEvent::Daemon(DaemonEvent::AppVersionInfo(info)));
-        }
-        if let Ok(v) = client.get_current_version().await {
-            let _ = event_tx.send(UiEvent::DaemonVersion(v));
-        }
-        if let Ok(device) = client.get_device().await {
-            let _ = event_tx.send(UiEvent::Daemon(DaemonEvent::Device(
-                mullvad_types::device::DeviceEvent {
-                    cause: mullvad_types::device::DeviceEventCause::Updated,
-                    new_state: device,
-                },
-            )));
-        }
-        match client.get_account_history().await {
-            Ok(h) => {
-                let _ = event_tx.send(UiEvent::AccountHistory(Ok(h.map(|a| a.to_string()))));
-            }
-            Err(e) => {
-                let _ = event_tx.send(UiEvent::AccountHistory(Err(err_string(&e))));
-            }
-        }
+        send_snapshot(&mut client, &event_tx).await;
         // Raw-client extras that MullvadProxyClient does not wrap.
         {
             let tx = event_tx.clone();
@@ -613,6 +622,10 @@ async fn execute(
         },
         DaemonCmd::AppUpgradeAbort => {
             let _ = raw_app_upgrade_abort().await;
+            Ok(())
+        }
+        DaemonCmd::RefreshSnapshot => {
+            send_snapshot(client, event_tx).await;
             Ok(())
         }
         DaemonCmd::StartLogStream => {

@@ -3,6 +3,14 @@
 //! A drop-in replacement for the Electron GUI: same daemon (gRPC management
 //! interface), same per-user gui_settings.json, same icons/branding, but
 //! rendered by GPUI directly on the GPU. No Electron, no webview, no Node.
+//!
+//! Window behaviour: on Wayland the main window is a layer-shell surface
+//! anchored to the bottom-right of the screen (like the official client's
+//! pinned tray window on Windows: no taskbar icon, not movable, toggled
+//! from the systray). GPUI cannot move normal windows or hide layer-shell
+//! surfaces, so toggling destroys/recreates the surface. Compositors
+//! without layer-shell (and X11) fall back to a normal window that
+//! minimizes to the tray.
 
 mod app;
 mod assets;
@@ -23,20 +31,221 @@ use std::time::Duration;
 
 use gpui::{
     AnyWindowHandle, App, AppContext, Bounds, Global, KeyBinding, QuitMode, TitlebarOptions,
-    WeakEntity, WindowBounds, WindowOptions, actions, px, size,
+    WeakEntity, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, actions,
+    layer_shell::{Anchor, KeyboardInteractivity, Layer, LayerShellOptions},
+    px, size,
 };
 use gpui_platform::application;
 
+use crate::daemon::{CmdTx, DaemonCmd};
+use crate::tray::TrayAction;
+
 actions!(mullvad_app, [QuitApp]);
 
-/// GPUI global holding the main window handle (for tray show/hide).
-pub struct WindowGlobal(pub Mutex<Option<AnyWindowHandle>>);
+pub struct WinState {
+    handle: Option<AnyWindowHandle>,
+    view: Option<WeakEntity<app::MullvadApp>>,
+    /// Prefer a layer-shell surface (Wayland); cleared permanently if the
+    /// compositor rejects it.
+    layer_shell: bool,
+    opening: bool,
+    cmd_tx: CmdTx,
+    tray_tx: Option<tokio::sync::mpsc::UnboundedSender<crate::tray::TrayState>>,
+    gui: guisettings::GuiSettings,
+    start_minimized: bool,
+}
+
+/// GPUI global holding the main-window state (for tray show/hide).
+pub struct WindowGlobal(pub Arc<Mutex<WinState>>);
 
 impl Global for WindowGlobal {}
 
-pub fn window_handle(cx: &App) -> Option<AnyWindowHandle> {
-    cx.try_global::<WindowGlobal>()
-        .and_then(|g| g.0.lock().ok().and_then(|m| *m))
+fn current_view(state: &Arc<Mutex<WinState>>) -> Option<WeakEntity<app::MullvadApp>> {
+    state.lock().unwrap().view.clone()
+}
+
+fn clear_dead_view(state: &Arc<Mutex<WinState>>, dead: &WeakEntity<app::MullvadApp>) {
+    let mut st = state.lock().unwrap();
+    if st
+        .view
+        .as_ref()
+        .is_some_and(|v| v.entity_id() == dead.entity_id())
+    {
+        st.view = None;
+        st.handle = None;
+    }
+}
+
+/// Show the main window: activate it if it exists, otherwise (re)create it.
+pub fn show_main_window(cx: &mut App) {
+    let (handle, opening) = {
+        let g = cx.global::<WindowGlobal>();
+        let st = g.0.lock().unwrap();
+        (st.handle, st.opening)
+    };
+    if let Some(h) = handle {
+        let _ = h.update(cx, |_, window, _| {
+            window.activate_window();
+        });
+        cx.activate(true);
+    } else if !opening {
+        open_main_window(cx);
+    }
+}
+
+/// Hide the main window: minimize a normal window, or destroy a layer-shell
+/// surface (GPUI cannot hide layer-shell surfaces any other way).
+pub fn hide_main_window(cx: &mut App) {
+    let (handle, layer) = {
+        let g = cx.global::<WindowGlobal>();
+        let st = g.0.lock().unwrap();
+        (st.handle, st.layer_shell)
+    };
+    if let Some(h) = handle {
+        if layer {
+            let _ = h.update(cx, |_, window, _| {
+                window.remove_window();
+            });
+            let g = cx.global::<WindowGlobal>();
+            let mut st = g.0.lock().unwrap();
+            st.handle = None;
+            st.view = None;
+        } else {
+            let _ = h.update(cx, |_, window, _| {
+                window.minimize_window();
+            });
+        }
+    }
+}
+
+fn open_main_window(cx: &mut App) {
+    let (state_arc, layer, cmd_tx, tray_tx, gui, start_minimized) = {
+        let g = cx.global::<WindowGlobal>();
+        let mut st = g.0.lock().unwrap();
+        if st.opening || st.handle.is_some() {
+            return;
+        }
+        st.opening = true;
+        (
+            g.0.clone(),
+            st.layer_shell,
+            st.cmd_tx.clone(),
+            st.tray_tx.clone(),
+            st.gui.clone(),
+            st.start_minimized,
+        )
+    };
+
+    let bounds = Bounds::centered(None, size(px(theme::WINDOW_W), px(theme::WINDOW_H)), cx);
+    let options = if layer {
+        WindowOptions {
+            titlebar: None,
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            app_id: Some("mullvad-gui-rs".into()),
+            window_background: WindowBackgroundAppearance::Transparent,
+            kind: WindowKind::LayerShell(LayerShellOptions {
+                namespace: "mullvad-gui-rs".to_string(),
+                layer: Layer::Top,
+                anchor: Anchor::BOTTOM | Anchor::RIGHT,
+                exclusive_zone: None,
+                margin: Some((px(0.), px(8.), px(44.), px(0.))),
+                keyboard_interactivity: KeyboardInteractivity::OnDemand,
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    } else {
+        WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            titlebar: Some(TitlebarOptions {
+                title: Some("Mullvad VPN".into()),
+                ..Default::default()
+            }),
+            app_id: Some("mullvad-gui-rs".into()),
+            window_min_size: Some(size(px(320.), px(420.))),
+            ..Default::default()
+        }
+    };
+
+    let state_for_builder = state_arc.clone();
+    let opening = cx.open_window(options, move |window, cx| {
+        let view = cx.new(|cx| {
+            app::MullvadApp::new(cx, cmd_tx, tray_tx, gui)
+        });
+        {
+            let mut st = state_for_builder.lock().unwrap();
+            st.view = Some(view.downgrade());
+        }
+        if !layer {
+            // Close-to-tray (normal windows): closing minimizes instead of
+            // quitting, unless we are really quitting.
+            let weak_close = view.downgrade();
+            window.on_window_should_close(cx, move |window, cx| {
+                let quitting = weak_close
+                    .update(cx, |this, _| this.quitting)
+                    .unwrap_or(false);
+                if quitting {
+                    return true;
+                }
+                window.minimize_window();
+                let _ = weak_close.update(cx, |this, cx| {
+                    this.window_visible = false;
+                    cx.notify();
+                });
+                false
+            });
+            if start_minimized {
+                window.minimize_window();
+                view.update(cx, |this, _| {
+                    this.window_visible = false;
+                });
+            }
+        }
+        view.update(cx, |this, _| this.push_tray_state());
+        view
+    });
+
+    let state_for_result = state_arc;
+    cx.spawn(async move |cx| {
+        match opening.await {
+            Ok(h) => {
+                let handle: AnyWindowHandle = h.into();
+                let (cmd_tx, layer) = {
+                    let mut st = state_for_result.lock().unwrap();
+                    st.opening = false;
+                    st.handle = Some(handle);
+                    (st.cmd_tx.clone(), st.layer_shell)
+                };
+                let _ = cmd_tx.send(DaemonCmd::RefreshSnapshot);
+                if layer {
+                    cx.update(|app| {
+                        app.activate(true);
+                    });
+                }
+            }
+            Err(e) => {
+                let was_layer = {
+                    let mut st = state_for_result.lock().unwrap();
+                    st.opening = false;
+                    let was = st.layer_shell;
+                    if was {
+                        eprintln!(
+                            "mullvad-gui-rs: layer-shell window rejected ({e}); falling back to a normal window"
+                        );
+                        st.layer_shell = false;
+                    }
+                    was
+                };
+                if was_layer {
+                    cx.update(|app| open_main_window(app));
+                } else {
+                    eprintln!("mullvad-gui-rs: failed to open window: {e}");
+                    cx.update(|app| app.quit());
+                }
+            }
+        }
+    })
+    .detach();
 }
 
 fn main() {
@@ -61,9 +270,12 @@ fn main() {
     let (cmd_tx, mut event_rx) = daemon::spawn_bridge();
     let (tray_state_tx, mut tray_action_rx) = tray::spawn_tray();
 
+    let on_wayland = std::env::var_os("WAYLAND_DISPLAY")
+        .is_some_and(|v| !v.is_empty());
+
     application()
         .with_assets(assets::Assets)
-        .with_quit_mode(QuitMode::LastWindowClosed)
+        .with_quit_mode(QuitMode::Explicit)
         .run(move |cx: &mut App| {
             if let Err(e) = cx.text_system().add_fonts(assets::embedded_fonts()) {
                 eprintln!("mullvad-gui-rs: failed to register fonts: {e}");
@@ -71,163 +283,148 @@ fn main() {
             textinput::register_keys(cx);
             cx.bind_keys([KeyBinding::new("ctrl-q", QuitApp, None)]);
 
-            let gui_clone = gui.clone();
-            let cmd_tx_clone = cmd_tx.clone();
-            let tray_tx_clone = tray_state_tx.clone();
-            let view_slot: Arc<Mutex<Option<WeakEntity<app::MullvadApp>>>> =
-                Arc::new(Mutex::new(None));
-            let view_slot_clone = view_slot.clone();
-            let bounds = Bounds::centered(None, size(px(theme::WINDOW_W), px(theme::WINDOW_H)), cx);
-            let opening = cx.open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    titlebar: Some(TitlebarOptions {
-                        title: Some("Mullvad VPN".into()),
-                        ..Default::default()
-                    }),
-                    app_id: Some("mullvad-gui-rs".into()),
-                    window_min_size: Some(size(px(320.), px(420.))),
-                    ..Default::default()
-                },
-                move |window, cx| {
-                    let view = cx.new(|cx| {
-                        app::MullvadApp::new(cx, cmd_tx_clone, Some(tray_tx_clone), gui_clone)
-                    });
-                    *view_slot_clone.lock().unwrap() = Some(view.downgrade());
-                    // Close-to-tray (Linux Electron behavior): closing the
-                    // window minimizes it instead of quitting, unless we are
-                    // really quitting.
-                    let weak_close = view.downgrade();
-                    window.on_window_should_close(cx, move |window, cx| {
-                        let quitting = weak_close
-                            .update(cx, |this, _| this.quitting)
-                            .unwrap_or(false);
-                        if quitting {
-                            return true;
-                        }
-                        window.minimize_window();
-                        let _ = weak_close.update(cx, |this, cx| {
-                            this.window_visible = false;
-                            cx.notify();
-                        });
-                        false
-                    });
-                    if start_minimized {
-                        window.minimize_window();
-                        view.update(cx, |this, _| {
-                            this.window_visible = false;
-                        });
-                    }
-                    view.update(cx, |this, _| this.push_tray_state());
-                    view
-                },
-            );
+            let state = WinState {
+                handle: None,
+                view: None,
+                layer_shell: on_wayland,
+                opening: false,
+                cmd_tx: cmd_tx.clone(),
+                tray_tx: Some(tray_state_tx.clone()),
+                gui: gui.clone(),
+                start_minimized,
+            };
+            let state_arc = Arc::new(Mutex::new(state));
+            cx.set_global(WindowGlobal(state_arc.clone()));
 
-            cx.spawn(async move |cx| {
-                let window_handle: AnyWindowHandle = match opening.await {
-                    Ok(h) => h.into(),
-                    Err(e) => {
-                        eprintln!("mullvad-gui-rs: failed to open window: {e}");
-                        cx.update(|app| app.quit());
-                        return;
-                    }
-                };
-                cx.update(|app| {
-                    app.set_global(WindowGlobal(Mutex::new(Some(window_handle))));
-                });
+            // --- Long-lived loops (survive window recreation) ---
 
-                let weak = match view_slot.lock().unwrap().take() {
-                    Some(w) => w,
-                    None => return,
-                };
-
-                // Daemon events -> UI
-                let weak_events = weak.clone();
+            // Daemon events -> UI
+            {
+                let state_ev = state_arc.clone();
                 cx.spawn(async move |_cx| {
                     while let Some(ev) = event_rx.recv().await {
-                        if weak_events
-                            .update(_cx, |this, cx| this.apply_ui_event(ev, cx))
-                            .is_err()
-                        {
-                            break;
+                        if let Some(weak) = current_view(&state_ev) {
+                            if weak
+                                .update(_cx, |this, cx| this.apply_ui_event(ev, cx))
+                                .is_err()
+                            {
+                                clear_dead_view(&state_ev, &weak);
+                            }
                         }
+                        // No live view: events are dropped; a fresh window
+                        // re-syncs via RefreshSnapshot on creation.
                     }
                 })
                 .detach();
+            }
 
-                // Tray actions -> UI
-                let weak_tray = weak.clone();
+            // Tray actions -> UI (or direct handling when no window exists)
+            {
+                let state_tr = state_arc.clone();
                 cx.spawn(async move |_cx| {
                     while let Some(action) = tray_action_rx.recv().await {
-                        if weak_tray
-                            .update(_cx, |this, cx| this.handle_tray_action(action, cx))
-                            .is_err()
-                        {
-                            break;
+                        let mut handled = false;
+                        if let Some(weak) = current_view(&state_tr) {
+                            if weak
+                                .update(_cx, |this, cx| this.handle_tray_action(action.clone(), cx))
+                                .is_ok()
+                            {
+                                handled = true;
+                            } else {
+                                clear_dead_view(&state_tr, &weak);
+                            }
+                        }
+                        if !handled {
+                            let cmd_tx = {
+                                let st = state_tr.lock().unwrap();
+                                st.cmd_tx.clone()
+                            };
+                            match action {
+                                TrayAction::Activate { .. } => {
+                                    _cx.update(|app| show_main_window(app));
+                                }
+                                TrayAction::Connect => {
+                                    let _ = cmd_tx.send(DaemonCmd::Connect);
+                                }
+                                TrayAction::Disconnect => {
+                                    let _ = cmd_tx.send(DaemonCmd::Disconnect);
+                                }
+                                TrayAction::Reconnect => {
+                                    let _ = cmd_tx.send(DaemonCmd::Reconnect);
+                                }
+                                TrayAction::QuitGui => {
+                                    _cx.update(|app| app.quit());
+                                }
+                                TrayAction::Quit => {
+                                    let _ = cmd_tx.send(DaemonCmd::Disconnect);
+                                    _cx.update(|app| app.quit());
+                                }
+                            }
                         }
                     }
                 })
                 .detach();
+            }
 
-                // Second-instance activation -> show window
-                let weak_wake = weak.clone();
+            // Second-instance activation -> show window
+            {
+                let state_wake = state_arc.clone();
                 let mut wake_rx = wake_rx;
                 cx.spawn(async move |_cx| {
                     while wake_rx.recv().await.is_some() {
-                        if weak_wake
-                            .update(_cx, |this, cx| this.show_window(cx))
-                            .is_err()
-                        {
-                            break;
-                        }
-                    }
-                })
-                .detach();
-
-                // Pulse / tray-animation ticker (map markers + connecting
-                // lock frames). Cheap no-op when nothing animates.
-                let weak_tick = weak.clone();
-                cx.spawn(async move |_cx| {
-                    loop {
-                        _cx.background_executor()
-                            .timer(Duration::from_millis(120))
-                            .await;
-                        let alive =
-                            weak_tick
-                                .update(_cx, |this, cx| {
-                                    let animate_map = this.gui.animate_map;
-                                    let connecting = this.tunnel_state.as_ref().is_some_and(|s| {
-                                        matches!(
-                                            s,
-                                            mullvad_types::states::TunnelState::Connecting { .. }
-                                        )
-                                    });
-                                    if connecting {
-                                        this.tray_frame = (this.tray_frame + 1).min(9);
-                                        this.push_tray_state();
-                                    }
-                                    if animate_map
-                                        && this.screen == app::Screen::Main
-                                        && this.tunnel_state.as_ref().is_some_and(|s| {
-                                            s.is_connected()
-                                                || matches!(
-                                            s,
-                                            mullvad_types::states::TunnelState::Connecting { .. }
-                                        )
-                                        })
-                                        && this.window_visible
-                                    {
-                                        cx.notify();
-                                    }
-                                })
+                        let mut handled = false;
+                        if let Some(weak) = current_view(&state_wake) {
+                            handled = weak
+                                .update(_cx, |this, cx| this.show_window(cx))
                                 .is_ok();
-                        if !alive {
-                            break;
+                            if !handled {
+                                clear_dead_view(&state_wake, &weak);
+                            }
+                        }
+                        if !handled {
+                            _cx.update(|app| show_main_window(app));
                         }
                     }
                 })
                 .detach();
-            })
-            .detach();
+            }
+
+            // Pulse / tray-animation ticker (tray lock frames while connecting)
+            {
+                let state_tick = state_arc.clone();
+                cx.spawn(async move |_cx| loop {
+                    _cx.background_executor()
+                        .timer(Duration::from_millis(120))
+                        .await;
+                    if let Some(weak) = current_view(&state_tick)
+                        && weak
+                            .update(_cx, |this, _cx| {
+                                let connecting = this.tunnel_state.as_ref().is_some_and(|s| {
+                                    matches!(
+                                        s,
+                                        mullvad_types::states::TunnelState::Connecting { .. }
+                                    )
+                                });
+                                if connecting {
+                                    this.tray_frame = (this.tray_frame + 1).min(9);
+                                    this.push_tray_state();
+                                }
+                            })
+                            .is_err()
+                    {
+                        clear_dead_view(&state_tick, &weak);
+                    }
+                    // Map pulse animation now runs via
+                    // Window::request_animation_frame in render.
+                })
+                .detach();
+            }
+
+            // Initial window (skipped when starting minimized into the tray
+            // on Wayland/layer-shell: the tray click creates it on demand).
+            let layer_start_hidden = on_wayland && start_minimized;
+            if !layer_start_hidden {
+                open_main_window(cx);
+            }
         });
 }

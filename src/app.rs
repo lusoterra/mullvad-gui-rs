@@ -882,22 +882,13 @@ impl MullvadApp {
 
     pub fn show_window(&mut self, cx: &mut Context<Self>) {
         self.window_visible = true;
-        if let Some(handle) = crate::window_handle(cx) {
-            let _ = handle.update(cx, |_, window, _| {
-                window.activate_window();
-            });
-        }
-        cx.activate(true);
+        crate::show_main_window(cx);
         cx.notify();
     }
 
     pub fn hide_window(&mut self, cx: &mut Context<Self>) {
         self.window_visible = false;
-        if let Some(handle) = crate::window_handle(cx) {
-            let _ = handle.update(cx, |_, window, _| {
-                window.minimize_window();
-            });
-        }
+        crate::hide_main_window(cx);
         cx.notify();
     }
 
