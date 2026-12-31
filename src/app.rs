@@ -244,6 +244,8 @@ pub struct MullvadApp {
     pub tray_frame: u8,
     pub quitting: bool,
     pub window_visible: bool,
+    /// Whether the OS currently has our window focused (updated in render).
+    pub window_active: bool,
 
     // Map camera (main screen). Zoom 1.0 = whole world width.
     pub map_center_lat: f64,
@@ -388,6 +390,7 @@ impl MullvadApp {
             tray_frame: 0,
             quitting: false,
             window_visible: true,
+            window_active: false,
             map_center_lat: 0.0,
             map_center_lon: 0.0,
             map_zoom: 1.0,
@@ -1296,7 +1299,11 @@ impl MullvadApp {
     }
 
     pub fn toggle_window(&mut self, cx: &mut Context<Self>) {
-        if self.window_visible {
+        // Tray click: only hide when the window is actually visible AND
+        // focused. If it's open but buried under other windows, raise it
+        // back to the top instead of hiding it (no double-click needed to
+        // get it back).
+        if self.window_visible && self.window_active {
             self.hide_window(cx);
         } else {
             self.show_window(cx);
@@ -1695,6 +1702,7 @@ impl MullvadApp {
 impl gpui::Render for MullvadApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.window_scale = window.scale_factor();
+        self.window_active = window.is_window_active();
         if !self.ticker_started {
             self.ticker_started = true;
             cx.spawn(async move |this, cx| {
