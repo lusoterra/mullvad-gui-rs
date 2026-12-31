@@ -316,7 +316,7 @@ impl MullvadApp {
             button(
                 cx,
                 "create-account-btn",
-                "Create new account",
+                &self.tr("Create new account"),
                 BtnKind::Ghost,
                 !self.busy,
                 handler(|this, _, cx| {
@@ -366,7 +366,7 @@ impl MullvadApp {
                 .justify_center()
                 .child(self.logo(px(64.))))
             .into_any_element(),
-            (section_title("Too many devices")).into_any_element(),
+            (section_title(&self.tr("Too many devices"))).into_any_element(),
             (body_text(
                 "Your account already has the maximum of five devices. Log in to your account \
                  page and remove a device you no longer use, then try again.",
@@ -631,7 +631,10 @@ impl MullvadApp {
                     } else {
                         let days = (secs as f64 / 86400.0).ceil() as i64;
                         if days >= 1 {
-                            format!("Time left: {days} days")
+                            format!(
+                                "Time left: {}",
+                                self.tr_plural("1 day left", "%d days left", days)
+                            )
                         } else {
                             let hours = (secs as f64 / 3600.0).ceil() as i64;
                             format!("Time left: {hours} hours")
@@ -650,7 +653,7 @@ impl MullvadApp {
                         .pb(px(10.))
                         .text_size(px(12.))
                         .text_color(a(WHITE, 0.75))
-                        .child(format!("Device name: {device_name}"))
+                        .child(format!("{}: {device_name}", self.tr("Device name")))
                         .child(time_left)
                         .into_any_element(),
                 );
@@ -818,7 +821,7 @@ impl MullvadApp {
             indicators.sort_by_key(|i| format!("{i}"));
             if !indicators.is_empty() {
                 panel_children.push(div().h(px(8.)).into_any_element());
-                panel_children.push(small_text("Active features").into_any_element());
+                panel_children.push(small_text(self.tr("Active features")).into_any_element());
                 let total = indicators.len();
                 let shown: Vec<_> = if self.features_expanded {
                     indicators.iter().collect()
@@ -844,7 +847,10 @@ impl MullvadApp {
                     pill_row.push(pill(
                         cx,
                         "pill-more",
-                        &format!("{} more…", total - 3),
+                        &self.trf(
+                            "%(amount)d more...",
+                            &[("amount", (total - 3).to_string())],
+                        ),
                         Some(handler(|this, _, cx| {
                             this.features_expanded = true;
                             cx.notify();
@@ -865,7 +871,7 @@ impl MullvadApp {
                 && let Some(t) = &ts
             {
                 panel_children.push(divider().into_any_element());
-                panel_children.push(small_text("Connection details").into_any_element());
+                panel_children.push(small_text(self.tr("Connection details")).into_any_element());
                 panel_children.push(body_text("WireGuard").into_any_element());
                 if let Some(ep) = t.endpoint() {
                     let in_addr = ep.entry_endpoint.as_ref().unwrap_or(&ep.endpoint).clone();
@@ -889,7 +895,7 @@ impl MullvadApp {
                                     .w(px(28.))
                                     .text_size(px(12.))
                                     .text_color(text_secondary())
-                                    .child("In"),
+                                    .child(self.tr("In")),
                             )
                             .child(
                                 div()
@@ -910,7 +916,7 @@ impl MullvadApp {
                                     .w(px(28.))
                                     .text_size(px(12.))
                                     .text_color(text_secondary())
-                                    .child("Out"),
+                                    .child(self.tr("Out")),
                             )
                             .child(
                                 div().flex_1().flex().flex_col().children(
@@ -941,7 +947,7 @@ impl MullvadApp {
                 .child(div().flex_1().child(button(
                     cx,
                     "switch-location-btn",
-                    "Switch location",
+                    &self.tr("Switch location"),
                     BtnKind::Primary,
                     true,
                     handler(|this, _, cx| {
@@ -976,7 +982,7 @@ impl MullvadApp {
                 button(
                     cx,
                     "disconnect-btn",
-                    "Disconnect",
+                    &self.tr("Disconnect"),
                     BtnKind::Danger,
                     true,
                     handler(|this, _, cx| this.disconnect(cx)),
@@ -1074,7 +1080,7 @@ impl MullvadApp {
                             .text_size(px(14.))
                             .text_color(rgb(WHITE))
                             .cursor_pointer()
-                            .child("Create")
+                            .child(self.tr("Create"))
                             .on_mouse_up(
                                 MouseButton::Left,
                                 cx.listener(|this, _, _, cx| {
@@ -1172,7 +1178,7 @@ impl MullvadApp {
 
             if let Some(settings) = &self.settings {
                 if !settings.custom_lists.is_empty() {
-                    children.push(section_title("Custom lists").into_any_element());
+                    children.push(section_title(&self.tr("Custom lists")).into_any_element());
                     for list in settings.custom_lists.iter() {
                         let loc = LocationConstraint::CustomList { list_id: list.id() };
                         let label = format!("{} ({})", list.name, list.locations.len());
@@ -1492,7 +1498,13 @@ impl MullvadApp {
                 this.navigate(Screen::LocationFilter, cx);
             }),
         ));
-        let header = screen_header(cx, Screen::SelectLocation.title(), true, None, Some(right));
+        let header = screen_header(
+            cx,
+            &self.tr(Screen::SelectLocation.title()),
+            true,
+            None,
+            Some(right),
+        );
         div()
             .size_full()
             .flex()
@@ -1572,7 +1584,7 @@ impl MullvadApp {
                 .into_any_element(),
         );
 
-        children.push(section_title("Ownership").into_any_element());
+        children.push(section_title(&self.tr("Ownership")).into_any_element());
         let ownership_options: [(Option<Ownership>, &str); 3] = [
             (None, "Any"),
             (Some(Ownership::MullvadOwned), "Mullvad-owned"),
@@ -1597,7 +1609,7 @@ impl MullvadApp {
             );
         }
 
-        children.push(section_title("Providers").into_any_element());
+        children.push(section_title(&self.tr("Providers")).into_any_element());
         let mut providers: Vec<String> = Vec::new();
         if let Some(list) = &self.relay_list {
             for country in &list.countries {
@@ -1698,7 +1710,7 @@ impl MullvadApp {
             mullvad_types::device::DeviceState::LoggedIn(ad) => ad.device.pretty_name(),
             _ => "Unknown device".into(),
         };
-        children.push(small_text("Device name").into_any_element());
+        children.push(small_text(self.tr("Device name")).into_any_element());
         children.push(
             div()
                 .w_full()
@@ -1720,7 +1732,7 @@ impl MullvadApp {
                         .text_color(rgb(WHITE))
                         .underline()
                         .cursor_pointer()
-                        .child("Manage devices")
+                        .child(self.tr("Manage devices"))
                         .on_mouse_up(
                             MouseButton::Left,
                             cx.listener(|this, _, _, cx| {
@@ -1739,7 +1751,7 @@ impl MullvadApp {
         };
         let number_copy = number.clone();
         children.push(div().h(px(14.)).into_any_element());
-        children.push(small_text("Account number").into_any_element());
+        children.push(small_text(self.tr("Account number")).into_any_element());
         children.push(
             div()
                 .w_full()
@@ -1794,7 +1806,7 @@ impl MullvadApp {
             None => ("…".into(), false),
         };
         children.push(div().h(px(14.)).into_any_element());
-        children.push(small_text("Paid until").into_any_element());
+        children.push(small_text(self.tr("Paid until")).into_any_element());
         children.push(
             div()
                 .pt(px(4.))
@@ -1830,7 +1842,7 @@ impl MullvadApp {
                                 .text_size(px(16.))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgb(WHITE))
-                                .child("Buy more credit"),
+                                .child(self.tr("Buy more credit")),
                         )
                         .child(icon("icon-external", px(18.)).text_color(rgb(WHITE)))
                         .on_mouse_up(
@@ -1843,7 +1855,7 @@ impl MullvadApp {
                     button(
                         cx,
                         "redeem-voucher-acc",
-                        "Redeem voucher",
+                        &self.tr("Redeem voucher"),
                         BtnKind::Green,
                         true,
                         handler(|this, _, cx| this.navigate(Screen::RedeemVoucher, cx)),
@@ -1852,7 +1864,7 @@ impl MullvadApp {
                     button(
                         cx,
                         "logout-btn",
-                        "Log out",
+                        &self.tr("Log out"),
                         BtnKind::Danger,
                         true,
                         handler(|this, _, cx| {
@@ -1869,7 +1881,7 @@ impl MullvadApp {
             .flex()
             .flex_col()
             .bg(rgb(DARK_BLUE))
-            .child(screen_header(cx, "Account", true, None, None))
+            .child(screen_header(cx, &self.tr("Account"), true, None, None))
             .child(self.page(children))
     }
 
@@ -1886,7 +1898,7 @@ impl MullvadApp {
                 .justify_center()
                 .child(self.logo(px(64.))))
             .into_any_element(),
-            (section_title("Out of time")).into_any_element(),
+            (section_title(&self.tr("Out of time"))).into_any_element(),
             (body_text(format!(
                 "Your account ran out of time on {expiry}. Add more time to keep using Mullvad."
             )))
@@ -1898,7 +1910,7 @@ impl MullvadApp {
             button(
                 cx,
                 "expired-buy",
-                "Buy more credit",
+                &self.tr("Buy more credit"),
                 BtnKind::Primary,
                 true,
                 handler(|this, _, _| {
@@ -1912,7 +1924,7 @@ impl MullvadApp {
             button(
                 cx,
                 "expired-redeem",
-                "Redeem voucher",
+                &self.tr("Redeem voucher"),
                 BtnKind::Ghost,
                 true,
                 handler(|this, _, cx| this.navigate(Screen::RedeemVoucher, cx)),
@@ -1924,7 +1936,7 @@ impl MullvadApp {
             .flex()
             .flex_col()
             .bg(rgb(DARK_BLUE))
-            .child(screen_header(cx, "Out of time", false, None, None))
+            .child(screen_header(cx, &self.tr("Out of time"), false, None, None))
             .child(self.page(children))
     }
 
@@ -1973,7 +1985,7 @@ impl MullvadApp {
             .flex()
             .flex_col()
             .bg(rgb(DARK_BLUE))
-            .child(screen_header(cx, "Redeem voucher", true, None, None))
+            .child(screen_header(cx, &self.tr("Redeem voucher"), true, None, None))
             .child(self.page(children))
     }
 
@@ -1990,13 +2002,16 @@ impl MullvadApp {
                 .child(icon("icon-checkmark-circle", px(64.)).text_color(rgb(GREEN))))
             .into_any_element(),
             (section_title("Voucher redeemed")).into_any_element(),
-            (body_text(format!("Time added: {added}"))).into_any_element(),
-            (body_text(format!("New expiry: {expiry}"))).into_any_element(),
+            (body_text(self.trf(
+                "%(duration)s was added, account paid until %(expiry)s.",
+                &[("duration", added), ("expiry", expiry)],
+            )))
+            .into_any_element(),
             (div().h(px(12.))).into_any_element(),
             (button(
                 cx,
                 "voucher-success-continue",
-                "Continue",
+                &self.tr("Continue"),
                 BtnKind::Primary,
                 true,
                 handler(|this, _, cx| this.replace_screen(Screen::Main, cx)),
@@ -2025,7 +2040,7 @@ impl MullvadApp {
                 .justify_center()
                 .child(icon("icon-checkmark-circle", px(64.)).text_color(rgb(GREEN))))
             .into_any_element(),
-            (section_title("Account created")).into_any_element(),
+            (section_title(&self.tr("Account created"))).into_any_element(),
             (body_text(
                 "Save your account number somewhere safe - it is your username and password, \
                  and it cannot be recovered if lost. Tap it to copy.",
@@ -2061,7 +2076,7 @@ impl MullvadApp {
             (button(
                 cx,
                 "setup-continue",
-                "Continue",
+                &self.tr("Continue"),
                 BtnKind::Primary,
                 true,
                 handler(|this, _, cx| this.replace_screen(Screen::Main, cx)),

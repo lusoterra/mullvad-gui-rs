@@ -9,6 +9,7 @@ mod assets;
 mod components;
 mod daemon;
 mod guisettings;
+mod i18n;
 mod linux;
 mod map;
 mod settings_views;

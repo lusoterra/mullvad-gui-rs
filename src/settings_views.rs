@@ -80,7 +80,7 @@ impl MullvadApp {
         children.push(nav_card_row(
             cx,
             "s-multihop",
-            "Multihop",
+            &self.tr("Multihop"),
             Some(self.nav_label_for_multihop().into()),
             Screen::MultihopSettings,
         ));
@@ -88,7 +88,7 @@ impl MullvadApp {
         children.push(nav_card_row(
             cx,
             "s-vpn",
-            "VPN settings",
+            &self.tr("VPN settings"),
             None,
             Screen::VpnSettings,
         ));
@@ -120,7 +120,7 @@ impl MullvadApp {
         children.push(nav_card_row(
             cx,
             "s-support",
-            "Support",
+            &self.tr("Support"),
             None,
             Screen::Support,
         ));
@@ -128,7 +128,7 @@ impl MullvadApp {
         children.push(nav_card_row(
             cx,
             "s-appinfo",
-            "App info",
+            &self.tr("App info"),
             Some(if self.daemon_version.is_empty() {
                 "…".into()
             } else {
@@ -149,14 +149,14 @@ impl MullvadApp {
             button(
                 cx,
                 "settings-quit",
-                "Disconnect & quit",
+                &self.tr("Disconnect & quit"),
                 BtnKind::Danger,
                 true,
                 handler(|this, _, cx| this.quit_disconnect(cx)),
             )
             .into_any_element(),
         );
-        self.scaffold(cx, "Settings", children)
+        self.scaffold(cx, &self.tr("Settings"), children)
     }
 
     pub fn interface_settings_view(&mut self, cx: &mut Context<Self>) -> Div {
@@ -184,7 +184,7 @@ impl MullvadApp {
             toggle_row(
                 cx,
                 "ui-mono-icon",
-                "Monochromatic tray icon",
+                &self.tr("Monochromatic tray icon"),
                 None,
                 mono,
                 true,
@@ -203,7 +203,7 @@ impl MullvadApp {
             toggle_row(
                 cx,
                 "ui-animate-map",
-                "Animate map",
+                &self.tr("Animate map"),
                 None,
                 animate,
                 true,
@@ -221,7 +221,7 @@ impl MullvadApp {
             toggle_row(
                 cx,
                 "ui-start-min",
-                "Start minimized",
+                &self.tr("Start minimized"),
                 Some("Start with the window hidden in the tray".into()),
                 start_min,
                 true,
@@ -238,7 +238,7 @@ impl MullvadApp {
             nav_row(
                 cx,
                 "ui-language",
-                "Language",
+                &self.tr("Language"),
                 Some("English".into()),
                 None,
                 Screen::Language,
@@ -258,15 +258,7 @@ impl MullvadApp {
     }
 
     pub fn language_view(&mut self, cx: &mut Context<Self>) -> Div {
-        let mut children: Vec<AnyElement> = vec![
-            (body_text(
-                "Mullvad VPN is translated into many languages. This native build currently \
-                 ships the English string catalog; other locales will follow the upstream \
-                 .po files.",
-            ))
-            .into_any_element(),
-            (div().h(px(8.))).into_any_element(),
-        ];
+        let mut children: Vec<AnyElement> = Vec::new();
         // Rows for the locales upstream ships (see desktop locale dirs).
         const LOCALES: &[(&str, &str)] = &[
             ("system", "System default (English)"),
@@ -295,41 +287,27 @@ impl MullvadApp {
             ("zh-TW", "繁體中文"),
         ];
         for (code, name) in LOCALES {
-            let is_en = *code == "en" || *code == "system";
             let selected = (self.gui.preferred_locale == *code)
                 || (self.gui.preferred_locale == "system" && *code == "system");
             let code_s = code.to_string();
-            let mut row = radio_row(
-                cx,
-                &format!("lang-{code}"),
-                name,
-                if is_en {
-                    None
-                } else {
-                    Some("Coming soon".into())
-                },
-                selected,
-                handler(move |this, _, cx| {
-                    if code_s == "en" || code_s == "system" {
+            children.push(
+                radio_row(
+                    cx,
+                    &format!("lang-{code}"),
+                    name,
+                    None,
+                    selected,
+                    handler(move |this, _, cx| {
                         this.gui.preferred_locale = code_s.clone();
                         this.gui.save();
-                        this.set_banner("Language preference saved.", "info");
-                    } else {
-                        this.set_banner(
-                            "This locale is not included in this build yet. English is shown.",
-                            "warning",
-                        );
-                    }
-                    cx.notify();
-                }),
+                        cx.notify();
+                    }),
+                )
+                .into_any_element(),
             );
-            if !is_en {
-                row = row.opacity(0.6);
-            }
-            children.push(row.into_any_element());
         }
         children.extend(self.with_banner(Vec::new()));
-        self.scaffold(cx, "Language", children)
+        self.scaffold(cx, &self.tr("Language"), children)
     }
 
     pub fn vpn_settings_view(&mut self, cx: &mut Context<Self>) -> Div {
@@ -362,7 +340,7 @@ impl MullvadApp {
             toggle_row(
                 cx,
                 "vpn-autoconnect",
-                "Auto-connect",
+                &self.tr("Auto-connect"),
                 Some("Connect automatically when the app starts".into()),
                 gui_auto,
                 true,
@@ -400,7 +378,7 @@ impl MullvadApp {
         children.push(divider().into_any_element());
 
         // DNS content blockers
-        children.push(section_title("DNS content blockers").into_any_element());
+        children.push(section_title(&self.tr("DNS content blockers")).into_any_element());
         let dns = &s.tunnel_options.dns_options;
         let blockers: [(&str, &str, bool); 6] = [
             ("block_ads", "Block ads", dns.default_options.block_ads),
@@ -550,7 +528,7 @@ impl MullvadApp {
                         .text_size(px(14.))
                         .text_color(rgb(WHITE))
                         .cursor_pointer()
-                        .child("Add")
+                        .child(self.tr("Add"))
                         .on_mouse_up(
                             MouseButton::Left,
                             cx.listener(|this, _, _, cx| {
@@ -590,7 +568,7 @@ impl MullvadApp {
             toggle_row(
                 cx,
                 "vpn-lockdown",
-                "Lockdown mode",
+                &self.tr("Lockdown mode"),
                 Some("Block all network traffic when the VPN is disconnected".into()),
                 lockdown,
                 true,
@@ -611,7 +589,7 @@ impl MullvadApp {
             toggle_row(
                 cx,
                 "vpn-qr",
-                "Quantum-resistant tunnel",
+                &self.tr("Quantum-resistant tunnel"),
                 Some("Protect against future quantum computers harvesting your traffic".into()),
                 qr_on,
                 true,
@@ -640,7 +618,7 @@ impl MullvadApp {
             nav_row(
                 cx,
                 "vpn-killswitch",
-                "Kill switch",
+                &self.tr("Kill switch"),
                 None,
                 None,
                 Screen::KillSwitch,
@@ -652,7 +630,7 @@ impl MullvadApp {
             nav_row(
                 cx,
                 "vpn-anti",
-                "Anti-censorship",
+                &self.tr("Anti-censorship"),
                 None,
                 Some(s.obfuscation_settings.selected_obfuscation.to_string()),
                 Screen::AntiCensorship,
@@ -869,7 +847,7 @@ impl MullvadApp {
             nav_row(
                 cx,
                 "vpn-server-override",
-                "Server IP override",
+                &self.tr("Server IP override"),
                 None,
                 None,
                 Screen::SettingsImport,
@@ -901,7 +879,7 @@ impl MullvadApp {
             .into_any_element(),
         );
 
-        self.scaffold(cx, "VPN settings", children)
+        self.scaffold(cx, &self.tr("VPN settings"), children)
     }
 
     pub fn multihop_settings_view(&mut self, cx: &mut Context<Self>) -> Div {
@@ -916,7 +894,7 @@ impl MullvadApp {
             })
             .unwrap_or_else(|| "Automatic".into());
         let mut children: Vec<AnyElement> = vec![
-            section_title("Multihop").into_any_element(),
+            section_title(&self.tr("Multihop")).into_any_element(),
             div()
                 .w_full()
                 .child(img("images/multihop-illustration.svg").w_full().h(px(110.)))
@@ -939,7 +917,7 @@ impl MullvadApp {
                     div()
                         .text_size(px(15.))
                         .text_color(rgb(WHITE))
-                        .child("Enable"),
+                        .child(self.tr("Enable")),
                 )
                 .child(switch(
                     cx,
@@ -992,7 +970,7 @@ impl MullvadApp {
             .into_any_element(),
         ];
         children.extend(self.with_banner(Vec::new()));
-        self.scaffold(cx, "Multihop", children)
+        self.scaffold(cx, &self.tr("Multihop"), children)
     }
 
     pub fn daita_settings_view(&mut self, cx: &mut Context<Self>) -> Div {
@@ -1005,7 +983,7 @@ impl MullvadApp {
         if daita.enabled && multihop_on {
             children.push(
                 info_banner(
-                    "Multihop is being used to enable DAITA for your selected location",
+                    &self.tr("Multihop is being used to enable DAITA for your selected location"),
                     "info",
                 )
                 .into_any_element(),
@@ -1075,7 +1053,7 @@ impl MullvadApp {
                     div()
                         .text_size(px(15.))
                         .text_color(rgb(WHITE))
-                        .child("Enable"),
+                        .child(self.tr("Enable")),
                 )
                 .child(switch(
                     cx,
@@ -1116,7 +1094,7 @@ impl MullvadApp {
                     div()
                         .text_size(px(15.))
                         .text_color(rgb(WHITE))
-                        .child("Direct only"),
+                        .child(self.tr("Direct only")),
                 )
                 .child(switch(
                     cx,
@@ -1164,7 +1142,7 @@ impl MullvadApp {
             ))
             .into_any_element(),
         ];
-        self.scaffold(cx, "Kill switch", children)
+        self.scaffold(cx, &self.tr("Kill switch"), children)
     }
 
     // ---------- Anti-censorship ----------
@@ -1257,7 +1235,7 @@ impl MullvadApp {
             children.push(row.into_any_element());
         }
         children.extend(self.with_banner(Vec::new()));
-        self.scaffold(cx, "Anti-censorship", children)
+        self.scaffold(cx, &self.tr("Anti-censorship"), children)
     }
 
     pub fn port_picker_view(&mut self, cx: &mut Context<Self>, title: &str) -> Div {
@@ -1307,7 +1285,7 @@ impl MullvadApp {
             (radio_row(
                 cx,
                 "port-auto",
-                "Automatic",
+                &self.tr("Automatic"),
                 Some("Let Mullvad choose the port".into()),
                 current_port == Constraint::Any,
                 handler(move |this, _, cx| {
@@ -1526,7 +1504,7 @@ impl MullvadApp {
                             .text_size(px(13.))
                             .text_color(rgb(WHITE))
                             .cursor_pointer()
-                            .child("Launch")
+                            .child(self.tr("Launch"))
                             .on_mouse_up(
                                 MouseButton::Left,
                                 cx.listener(move |_this, _, _, cx| {
@@ -1736,7 +1714,7 @@ impl MullvadApp {
                                     .bg(rgb(GREEN_40))
                                     .text_size(px(12.))
                                     .text_color(rgb(WHITE))
-                                    .child("In use")
+                                    .child(self.tr("In use"))
                             } else {
                                 div()
                                     .text_size(px(12.))
@@ -1760,7 +1738,7 @@ impl MullvadApp {
                                             .id(format!("api-use-{mid}"))
                                             .cursor_pointer()
                                             .text_color(rgb(CHALK))
-                                            .child("Use")
+                                            .child(self.tr("Use"))
                                             .on_mouse_up(
                                                 MouseButton::Left,
                                                 cx.listener(move |this, _, _, cx| {
@@ -1778,7 +1756,7 @@ impl MullvadApp {
                                         .id(format!("api-test-{mid2}"))
                                         .cursor_pointer()
                                         .text_color(rgb(CHALK))
-                                        .child("Test")
+                                        .child(self.tr("Test"))
                                         .on_mouse_up(
                                             MouseButton::Left,
                                             cx.listener(move |this, _, _, cx| {
@@ -1797,7 +1775,7 @@ impl MullvadApp {
                                             .id(format!("api-edit-{mid3}"))
                                             .cursor_pointer()
                                             .text_color(rgb(CHALK))
-                                            .child("Edit")
+                                            .child(self.tr("Edit"))
                                             .on_mouse_up(
                                                 MouseButton::Left,
                                                 cx.listener(move |this, _, _, cx| {
@@ -1814,7 +1792,7 @@ impl MullvadApp {
                                             .id(format!("api-del-{mid4}"))
                                             .cursor_pointer()
                                             .text_color(rgb(RED))
-                                            .child("Delete")
+                                            .child(self.tr("Delete"))
                                             .on_mouse_up(
                                                 MouseButton::Left,
                                                 cx.listener(move |this, _, _, cx| {
@@ -1928,7 +1906,7 @@ impl MullvadApp {
             children.push(info_banner(result, "info").into_any_element());
             children.push(div().h(px(8.)).into_any_element());
         }
-        children.push(section_title("Type").into_any_element());
+        children.push(section_title(&self.tr("Type")).into_any_element());
         for (kind, label) in [
             (0u8, "SOCKS5 (local)"),
             (1, "SOCKS5 (remote)"),
@@ -1949,7 +1927,7 @@ impl MullvadApp {
                 .into_any_element(),
             );
         }
-        children.push(section_title("Name").into_any_element());
+        children.push(section_title(&self.tr("Name")).into_any_element());
         children.push(self.api_name_input.clone().into_any_element());
         children.push(section_title("Server address").into_any_element());
         children.push(self.api_address_input.clone().into_any_element());
@@ -1970,7 +1948,7 @@ impl MullvadApp {
             children.push(self.api_password_input.clone().into_any_element());
         }
         if self.api_proxy_kind == 2 {
-            children.push(section_title("Cipher").into_any_element());
+            children.push(section_title(&self.tr("Cipher")).into_any_element());
             if self.shadowsocks_ciphers.is_empty() {
                 children.push(small_text("Loading ciphers…").into_any_element());
             }
@@ -1992,7 +1970,7 @@ impl MullvadApp {
                     .into_any_element(),
                 );
             }
-            children.push(section_title("Password").into_any_element());
+            children.push(section_title(&self.tr("Password")).into_any_element());
             children.push(self.api_password_input.clone().into_any_element());
         }
 
@@ -2006,7 +1984,7 @@ impl MullvadApp {
                     (div().flex_1().child(button(
                         cx,
                         "api-test-custom",
-                        "Test",
+                        &self.tr("Test"),
                         BtnKind::Ghost,
                         true,
                         handler(|this, _, cx| {
@@ -2024,7 +2002,7 @@ impl MullvadApp {
                     (div().flex_1().child(button(
                         cx,
                         "api-save",
-                        "Save",
+                        &self.tr("Save"),
                         BtnKind::Primary,
                         true,
                         handler(|this, _, cx| {
@@ -2189,7 +2167,7 @@ impl MullvadApp {
                             .text_size(px(13.))
                             .text_color(rgb(WHITE))
                             .cursor_pointer()
-                            .child("Remove")
+                            .child(self.tr("Remove"))
                             .on_mouse_up(
                                 MouseButton::Left,
                                 cx.listener(move |this, _, _, cx| {
@@ -2209,7 +2187,7 @@ impl MullvadApp {
             );
             children.push(divider().into_any_element());
         }
-        self.scaffold(cx, "Manage devices", children)
+        self.scaffold(cx, &self.tr("Manage devices"), children)
     }
 
     // ---------- App info / changelog / upgrade ----------
@@ -2232,7 +2210,7 @@ impl MullvadApp {
                     nav_row(
                         cx,
                         "appinfo-update",
-                        "Update available",
+                        &self.tr("Update available"),
                         Some(format!("Version {}", upgrade.version)),
                         None,
                         Screen::AppUpgrade,
@@ -2263,7 +2241,7 @@ impl MullvadApp {
                 .justify_between()
                 .py(px(12.))
                 .px(px(16.))
-                .child(row_label("Version", None))
+                .child(row_label(&self.tr("Version"), None))
                 .child(div().text_size(px(15.)).text_color(rgb(WHITE)).child(
                     if self.daemon_version.is_empty() {
                         "…".into()
@@ -2329,7 +2307,7 @@ impl MullvadApp {
             )
             .into_any_element(),
         );
-        self.scaffold(cx, "App info", children)
+        self.scaffold(cx, &self.tr("App info"), children)
     }
 
     pub fn changelog_view(&mut self, cx: &mut Context<Self>) -> Div {
@@ -2424,7 +2402,7 @@ impl MullvadApp {
                             (div().flex_1().child(button(
                                 cx,
                                 "upgrade-start",
-                                "Upgrade",
+                                &self.tr("Upgrade"),
                                 BtnKind::Primary,
                                 true,
                                 handler(|this, _, cx| {
@@ -2446,7 +2424,7 @@ impl MullvadApp {
                 );
             }
         }
-        self.scaffold(cx, "Update available", children)
+        self.scaffold(cx, &self.tr("Update available"), children)
     }
 
     // ---------- Settings import/export ----------
@@ -2523,7 +2501,7 @@ impl MullvadApp {
                         .text_size(px(14.))
                         .text_color(rgb(WHITE))
                         .cursor_pointer()
-                        .child("Add")
+                        .child(self.tr("Add"))
                         .on_mouse_up(
                             MouseButton::Left,
                             cx.listener(|this, _, _, cx| {
@@ -2656,7 +2634,7 @@ impl MullvadApp {
             )
             .into_any_element(),
         );
-        self.scaffold(cx, "Server IP override", children)
+        self.scaffold(cx, &self.tr("Server IP override"), children)
     }
 
     pub fn settings_text_import_view(&mut self, cx: &mut Context<Self>) -> Div {
@@ -2676,7 +2654,7 @@ impl MullvadApp {
             button(
                 cx,
                 "settings-text-import-btn",
-                "Import",
+                &self.tr("Import"),
                 BtnKind::Primary,
                 true,
                 handler(|this, _, cx| {
@@ -2752,7 +2730,7 @@ impl MullvadApp {
             .into_any_element(),
         ];
         children.extend(self.with_banner(Vec::new()));
-        self.scaffold(cx, "Support", children)
+        self.scaffold(cx, &self.tr("Support"), children)
     }
 
     pub fn problem_report_view(&mut self, cx: &mut Context<Self>) -> Div {
@@ -2945,7 +2923,7 @@ impl MullvadApp {
             (button(
                 cx,
                 "migration-continue",
-                "Continue",
+                &self.tr("Continue"),
                 BtnKind::Primary,
                 true,
                 handler(|this, _, cx| {

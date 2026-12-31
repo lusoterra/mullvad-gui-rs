@@ -370,6 +370,36 @@ impl MullvadApp {
         entity.read(cx).content().to_string()
     }
 
+    /// Effective UI locale code ("en" when no catalog matches).
+    pub fn effective_locale(&self) -> String {
+        if self.gui.preferred_locale == "system" {
+            crate::i18n::system_locale()
+        } else {
+            self.gui.preferred_locale.clone()
+        }
+    }
+
+    /// Translate an English msgid (upstream string) into the current locale.
+    pub fn tr(&self, id: &str) -> String {
+        crate::i18n::translate(&self.effective_locale(), id)
+    }
+
+    /// Translate with plural selection; `%d` in the result is replaced by n.
+    pub fn tr_plural(&self, singular: &str, plural: &str, n: i64) -> String {
+        crate::i18n::translate_plural(&self.effective_locale(), singular, plural, n)
+    }
+
+    /// Translate and substitute `%(name)s` / `%(name)d` placeholders.
+    pub fn trf(&self, id: &str, args: &[(&str, String)]) -> String {
+        let mut out = self.tr(id);
+        for (key, value) in args {
+            out = out
+                .replace(&format!("%({key})s"), value)
+                .replace(&format!("%({key})d"), value);
+        }
+        out
+    }
+
     pub fn set_banner(&mut self, msg: impl Into<String>, kind: &str) {
         self.banner = Some((msg.into(), kind.to_string()));
     }
@@ -601,7 +631,9 @@ impl MullvadApp {
         self.relay_list
             .as_ref()
             .and_then(|l| l.countries.iter().find(|c| c.code.as_str() == code))
-            .map(|c| c.name.clone())
+            .map(|c| {
+                crate::i18n::translate_relay(&self.effective_locale(), &c.name)
+            })
             .unwrap_or_else(|| code.to_uppercase())
     }
 
@@ -614,7 +646,7 @@ impl MullvadApp {
                     .find(|c| c.code.as_str() == country)
                     .and_then(|c| c.cities.iter().find(|ci| ci.code.as_str() == city))
             })
-            .map(|c| c.name.clone())
+            .map(|c| crate::i18n::translate_relay(&self.effective_locale(), &c.name))
             .unwrap_or_else(|| city.to_string())
     }
 

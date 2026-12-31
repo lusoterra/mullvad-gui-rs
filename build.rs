@@ -104,4 +104,158 @@ fn main() {
     }
     let out_dir = PathBuf::from(std::env::var("OUT_DIR").unwrap());
     std::fs::write(out_dir.join("world.png"), bytes).expect("write world.png");
+
+    generate_i18n(&manifest_dir, &out_dir);
+}
+
+/// Parse upstream .po catalogs (`assets/locales/<code>/*.po`, copied from the
+/// Mullvad app's locale files) and emit static lookup tables:
+/// `MESSAGES` and `RELAY_LOCATIONS`, each
+/// `&[(&str /*locale*/, &[(&str /*msgid*/, &[&str /*forms*/])])]`
+/// sorted by msgid for binary search at runtime. Contexts (msgctxt) are
+/// ignored - keyed by msgid only - and plural entries are stored under both
+/// the singular and plural msgid.
+fn generate_i18n(manifest_dir: &PathBuf, out_dir: &PathBuf) {
+    use std::collections::BTreeMap;
+    let locales_dir = manifest_dir.join("assets/locales");
+    let mut codes: Vec<String> = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(&locales_dir) {
+        for e in entries.flatten() {
+            if e.path().is_dir() {
+                if let Some(name) = e.file_name().to_str() {
+                    codes.push(name.to_string());
+                }
+            }
+        }
+    }
+    codes.sort();
+
+    let render_table = |file: &str| -> String {
+        let mut tables = String::new();
+        for code in &codes {
+            let path = locales_dir.join(code).join(file);
+            if !path.exists() {
+                continue;
+            }
+            println!("cargo:rerun-if-changed={}", path.display());
+            let text = std::fs::read_to_string(&path).unwrap_or_default();
+            // id -> forms (first entry wins, matching gettext context merging)
+            let mut map: BTreeMap<String, Vec<String>> = BTreeMap::new();
+            for (id, plural_id, forms) in parse_po(&text) {
+                if id.is_empty() || forms.iter().all(|f| f.is_empty()) {
+                    continue;
+                }
+                map.entry(id.clone()).or_insert_with(|| forms.clone());
+                if let Some(pid) = plural_id {
+                    map.entry(pid).or_insert_with(|| forms.clone());
+                }
+            }
+            tables.push_str(&format!("    ({code:?}, &[\n"));
+            for (id, forms) in &map {
+                tables.push_str(&format!(
+                    "        ({id:?}, &[{}]),\n",
+                    forms.iter().map(|f| format!("{f:?}")).collect::<Vec<_>>().join(", ")
+                ));
+            }
+            tables.push_str("    ]),\n");
+        }
+        tables
+    };
+
+    let messages = render_table("messages.po");
+    let relay_locations = render_table("relay-locations.po");
+    let locales_list = codes
+        .iter()
+        .map(|c| format!("{c:?}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let generated = format!(
+        "pub static LOCALES: &[&str] = &[{locales_list}];\n\
+         pub static MESSAGES: &[(&str, &[(&str, &[&str])])] = &[\n{messages}];\n\
+         pub static RELAY_LOCATIONS: &[(&str, &[(&str, &[&str])])] = &[\n{relay_locations}];\n"
+    );
+    std::fs::write(out_dir.join("i18n.rs"), generated).expect("write i18n.rs");
+}
+
+/// Minimal .po parser: returns (msgid, Option<msgid_plural>, msgstr forms).
+fn parse_po(text: &str) -> Vec<(String, Option<String>, Vec<String>)> {
+    let mut entries = Vec::new();
+    for block in text.split("\n\n") {
+        let mut current: Option<(bool, usize)> = None; // (is_msgstr, index)
+        let mut cur_id = String::new();
+        let mut cur_plural = String::new();
+        let mut cur_forms: Vec<(usize, String)> = Vec::new();
+        let mut started = false;
+        for raw_line in block.lines() {
+            let line = raw_line.trim();
+            if line.starts_with("#") {
+                continue;
+            }
+            if let Some(rest) = line.strip_prefix("msgid_plural") {
+                current = Some((false, 1));
+                cur_plural = unescape_first(rest);
+                started = true;
+            } else if let Some(rest) = line.strip_prefix("msgid") {
+                current = Some((false, 0));
+                cur_id = unescape_first(rest);
+                started = true;
+            } else if let Some(rest) = line.strip_prefix("msgstr") {
+                let (idx, rest_str) = if let Some(bracket) = rest.find(']') {
+                    let n: usize = rest[1..bracket].parse().unwrap_or(0);
+                    (n, &rest[bracket + 1..])
+                } else {
+                    (0, rest)
+                };
+                current = Some((true, idx));
+                cur_forms.push((idx, unescape_first(rest_str)));
+                started = true;
+            } else if line.starts_with('"') {
+                match current {
+                    Some((false, 0)) => cur_id.push_str(&unescape_first(line)),
+                    Some((false, 1)) => cur_plural.push_str(&unescape_first(line)),
+                    Some((true, idx)) => {
+                        if let Some(last) = cur_forms.iter_mut().find(|(i, _)| *i == idx) {
+                            last.1.push_str(&unescape_first(line));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if started && (!cur_id.is_empty() || !cur_forms.is_empty()) {
+            cur_forms.sort_by_key(|(i, _)| *i);
+            let forms: Vec<String> = cur_forms.into_iter().map(|(_, s)| s).collect();
+            let plural_id = if cur_plural.is_empty() {
+                None
+            } else {
+                Some(cur_plural)
+            };
+            entries.push((cur_id, plural_id, forms));
+        }
+    }
+    entries
+}
+
+/// Extract and unescape the first string literal on a .po line fragment.
+fn unescape_first(s: &str) -> String {
+    let s = s.trim();
+    let Some(start) = s.find('"') else {
+        return String::new();
+    };
+    let mut out = String::new();
+    let mut chars = s[start + 1..].chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => break,
+            '\\' => match chars.next() {
+                Some('n') => out.push('\n'),
+                Some('t') => out.push('\t'),
+                Some('r') => out.push('\r'),
+                Some(other) => out.push(other),
+                None => {}
+            },
+            _ => out.push(c),
+        }
+    }
+    out
 }
