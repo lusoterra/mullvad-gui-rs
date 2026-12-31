@@ -10,21 +10,21 @@ license = "GPL-3.0-or-later"
 base64 = "0.22.0"
 ipnetwork = { version = "0.21.1", features = ["serde"] }
 itertools = { version = "0.14" }
+log = { version = "0.4" }
 safelog = { version = "0.8.2", features = ["serde"] }
 serde = { version = "1.0.204", features = ["derive"] }
-shadowsocks-crypto = { version = "0.8.0", features = ["v1-stream"] }
+shadowsocks-crypto = { version = "0.6.2", features = ["v1-stream"] }
 thiserror = { version = "2.0" }
-vec1 = { version = "1.12", features = ["serde"] }
-x25519-dalek = { version = "3.0.0", features = ["getrandom", "static_secrets", "zeroize"] }
-zeroize = { version = "1.8.2", features = ["derive"] }
+x25519-dalek = { version = "2.0.1", features = [
+  "getrandom",
+  "static_secrets",
+  "zeroize"
+] }
+zeroize = { version = "1.8.2" }
 
 [dev-dependencies]
 insta = { version = "1.42", features = ["yaml"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 jnix = { version = "0.5.1", features = ["derive"] }
-
-[features]
-custom-vpn = []
-
 

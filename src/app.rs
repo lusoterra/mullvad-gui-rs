@@ -499,11 +499,6 @@ impl MullvadApp {
             self.with_settings(|s| {
                 let c = Self::relay_constraints_mut(s);
                 c.wireguard_constraints.entry_location = Constraint::Only(loc);
-                if c.wireguard_constraints.multihop
-                    == mullvad_types::relay_constraints::Multihop::Auto
-                {
-                    // Picking an entry only makes sense with multihop on.
-                }
             });
             self.picking_entry = false;
         } else {
@@ -907,7 +902,7 @@ impl MullvadApp {
                 let was_connecting = self
                     .tunnel_state
                     .as_ref()
-                    .is_some_and(|s| s.is_connecting());
+                    .is_some_and(|s| matches!(s, TunnelState::Connecting { .. }));
                 self.busy = false;
                 match &state {
                     TunnelState::Connected {
@@ -1032,8 +1027,6 @@ impl MullvadApp {
                     "warning",
                 );
             }
-            #[cfg(feature = "custom-vpn")]
-            DaemonEvent::CustomVpnSettings(_) => {}
         }
     }
 }

@@ -521,7 +521,7 @@ impl MullvadApp {
         // Current endpoint.
         if let Some(ts) = &self.tunnel_state
             && let Some(loc) = ts.get_location()
-            && (ts.is_connected() || ts.is_connecting())
+            && (ts.is_connected() || matches!(ts, TunnelState::Connecting { .. }))
         {
             markers.push(CityMarker {
                 lat: loc.latitude,
@@ -618,7 +618,9 @@ impl MullvadApp {
         let connected = self
             .tunnel_state
             .as_ref()
-            .is_some_and(|s| s.is_connected() || s.is_connecting());
+            .is_some_and(|s| {
+                s.is_connected() || matches!(s, TunnelState::Connecting { .. })
+            });
 
         let mut panel_children: Vec<Div> = vec![div()
             .text_size(px(24.))
@@ -847,15 +849,24 @@ impl MullvadApp {
             if let Some(recents) = self.settings.as_ref().and_then(|s| s.recents.clone()) {
                 let entries: Vec<LocationConstraint> = if self.picking_entry {
                     recents
-                        .entries
                         .iter()
-                        .filter_map(|c| match c {
-                            Constraint::Only(l) => Some(l.clone()),
+                        .filter_map(|r| match r {
+                            mullvad_types::settings::Recent::Multihop { entry, .. } => {
+                                Some(entry.clone())
+                            }
                             _ => None,
                         })
                         .collect()
                 } else {
-                    recents.exits.clone()
+                    recents
+                        .iter()
+                        .map(|r| match r {
+                            mullvad_types::settings::Recent::Singlehop(l) => l.clone(),
+                            mullvad_types::settings::Recent::Multihop { exit, .. } => {
+                                exit.clone()
+                            }
+                        })
+                        .collect()
                 };
                 if !entries.is_empty() {
                     for loc in entries {

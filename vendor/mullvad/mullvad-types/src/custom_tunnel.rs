@@ -49,8 +49,6 @@ impl CustomTunnelEndpoint {
                 options,
                 generic_options: tunnel_options.generic,
                 obfuscation: None,
-                #[cfg(feature = "custom-vpn")]
-                custom_vpn: None,
             }
         };
         Ok(parameters)

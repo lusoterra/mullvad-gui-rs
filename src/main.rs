@@ -198,7 +198,9 @@ fn main() {
                                 let connecting = this
                                     .tunnel_state
                                     .as_ref()
-                                    .is_some_and(|s| s.is_connecting());
+                                    .is_some_and(|s| {
+                                matches!(s, mullvad_types::states::TunnelState::Connecting { .. })
+                            });
                                 if connecting {
                                     this.tray_frame = (this.tray_frame + 1) % 10;
                                     this.push_tray_state();
@@ -208,7 +210,13 @@ fn main() {
                                     && this
                                         .tunnel_state
                                         .as_ref()
-                                        .is_some_and(|s| s.is_connected() || s.is_connecting())
+                                        .is_some_and(|s| {
+                                    s.is_connected()
+                                        || matches!(
+                                            s,
+                                            mullvad_types::states::TunnelState::Connecting { .. }
+                                        )
+                                })
                                     && this.window_visible
                                 {
                                     cx.notify();

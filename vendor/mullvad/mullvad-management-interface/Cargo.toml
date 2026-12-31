@@ -12,30 +12,24 @@ ignored = ["tonic-prost"]
 [dependencies]
 chrono = { version = "0.4.26", default-features = false }
 futures = { version = "0.3.15" }
-hyper-util = { version = "0.1.8", features = ["client", "tokio"] }
+hyper-util = { version = "0.1.8", features = ["client", "client-legacy", "http1", "http2"] }
 log = { version = "0.4" }
 mullvad-paths = { path = "../mullvad-paths" }
 mullvad-types = { path = "../mullvad-types" }
 prost = { version = "0.14.3" }
 prost-types = { version = "0.14.3" }
-talpid-error = { path = "../talpid-error" }
 talpid-types = { path = "../talpid-types" }
 thiserror = { version = "2.0" }
 tipsy = { version = "0.7.0" }
-tokio = { version = "1.54", features = ["rt"] }
-tonic = { version = "0.14.10" }
-tonic-prost = { version = "0.14.10" }
+tokio = { version = "1.44", features = ["rt"] }
+tonic = { version = "0.14.6" }
+tonic-prost = { version = "0.14.6" }
 tower = { version = "0.5.1", features = ["util"] }
 vec1 = { version = "1.12" }
 
 [build-dependencies]
-protox = { version = "0.10.0", default-features = false }
-tonic-prost-build = { version = "0.14.10", default-features = false, features = ["transport"] }
+tonic-prost-build = { version = "0.14.6", default-features = false, features = ["transport"] }
 
-[target."cfg(unix)".dependencies]
+[target.'cfg(unix)'.dependencies]
 nix = { version = "0.31.2", features = ["fs", "user"] }
-
-[features]
-custom-vpn = ["mullvad-types/custom-vpn", "talpid-types/custom-vpn"]
-
 

@@ -12,11 +12,11 @@ use gpui::{
 use mullvad_types::access_method::{AccessMethod, AccessMethodSetting};
 use mullvad_types::constraints::Constraint;
 use mullvad_types::relay_constraints::{
-    LocationConstraint, LwoSettings, Multihop, RelaySettings,
+    LocationConstraint, LwoSettings, RelaySettings,
     SelectedObfuscation, ShadowsocksSettings, Udp2TcpObfuscationSettings, WireguardPortSettings,
 };
 use mullvad_types::settings::{DnsOptions, DnsState, SettingsKey, SettingsKeyList};
-use mullvad_types::wireguard::QuantumResistantState;
+use mullvad_types::wireguard::{DaitaSettings, QuantumResistantState};
 use talpid_types::net::proxy::{
     CustomProxy, Shadowsocks, ShadowsocksCipher, Socks5Local, Socks5Remote, SocksAuth,
 };
@@ -40,13 +40,9 @@ impl MullvadApp {
     }
 
     fn nav_label_for_multihop(&self) -> &'static str {
-        match self
-            .relay_constraints()
-            .map(|c| c.wireguard_constraints.multihop)
-        {
-            Some(Multihop::Always) => "Always",
-            Some(Multihop::Never) => "Never",
-            _ => "When needed",
+        match self.relay_constraints() {
+            Some(c) if c.wireguard_constraints.use_multihop => "On",
+            _ => "Off",
         }
     }
 
@@ -70,7 +66,7 @@ impl MullvadApp {
                 "s-daita",
                 "DAITA",
                 None,
-                Some(if s.tunnel_options.wireguard.daita {
+                Some(if s.tunnel_options.wireguard.daita.enabled {
                     "On".into()
                 } else {
                     "Off".into()
@@ -904,160 +900,252 @@ impl MullvadApp {
 
     pub fn multihop_settings_view(&mut self, cx: &mut Context<Self>) -> Div {
         let s = self.settings_or_default();
-        let current = normal(&s.relay_settings)
-            .map(|c| c.wireguard_constraints.multihop.clone())
-            .unwrap_or_default();
-        let mut children: Vec<AnyElement> = vec![
-            (body_text(
-                "Multihop routes your traffic through an entry server before the exit server, \
-                 making it harder to link your traffic to where it came from.",
-            ))
-            .into_any_element(),
-            (div().h(px(8.))).into_any_element(),
-        ];
-        for (value, label, desc) in [
-            (
-                Multihop::Auto,
-                "When needed",
-                "Recommended: multihop is used when extra features require it, for example DAITA.",
-            ),
-            (
-                Multihop::Always,
-                "Always",
-                "Always route through an entry server and an exit server.",
-            ),
-            (
-                Multihop::Never,
-                "Never",
-                "Never use multihop. Traffic goes directly to the exit server.",
-            ),
-        ] {
-            let selected = current == value;
-            let v = value.clone();
-            children.push(
-                radio_row(
-                    cx,
-                    &format!("multihop-{label}"),
-                    label,
-                    Some(desc.to_string()),
-                    selected,
-                    handler(move |this, _, cx| {
-                        let v = v.clone();
-                        this.with_settings(|st| {
-                            MullvadApp::relay_constraints_mut(st)
-                                .wireguard_constraints
-                                .multihop = v;
-                        });
-                        cx.notify();
-                    }),
-                )
-                .into_any_element(),
-            );
-        }
-        children.push(div().h(px(8.)).into_any_element());
+        let enabled = normal(&s.relay_settings)
+            .map(|c| c.wireguard_constraints.use_multihop)
+            .unwrap_or(false);
         let entry_label = normal(&s.relay_settings)
             .and_then(|c| match &c.wireguard_constraints.entry_location {
                 Constraint::Only(l) => Some(this_label(self, l)),
                 Constraint::Any => None,
             })
             .unwrap_or_else(|| "Automatic".into());
-        children.push(
-            nav_row(
-                cx,
-                "multihop-entry",
-                "Entry location",
-                None,
-                Some(entry_label),
-                Screen::SelectLocation,
-            )
-            .into_any_element(),
-        );
-        // The nav row above navigates without picking_entry; fix by using a
-        // custom row below as well is redundant - instead wrap: we set the
-        // flag by intercepting via a dedicated row:
-        children.push(
+        let mut children: Vec<AnyElement> = vec![
+            section_title("Multihop").into_any_element(),
             div()
-                .id("multihop-pick-entry")
-                .py(px(6.))
-                .px(px(16.))
-                .text_size(px(13.))
-                .text_color(rgb(CHALK))
-                .cursor_pointer()
-                .child("Choose entry location…")
-                .on_mouse_up(
-                    MouseButton::Left,
-                    cx.listener(|this, _, _, cx| {
-                        this.picking_entry = true;
-                        this.navigate(Screen::SelectLocation, cx);
-                    }),
-                )
+                .w_full()
+                .child(img("images/multihop-illustration.svg").w_full().h(px(110.)))
                 .into_any_element(),
-        );
-        children.push(
-            nav_row(
-                cx,
-                "multihop-entry-filter",
-                "Entry server filter",
-                None,
-                None,
-                Screen::LocationFilter,
+            small_text(
+                "Multihop routes your traffic into one WireGuard server and out another,                  making it harder to trace. This results in increased latency but                  increases anonymity online.",
             )
             .into_any_element(),
-        );
+            div()
+                .w_full()
+                .rounded(px(8.))
+                .bg(rgb(BLUE_20))
+                .px(px(16.))
+                .py(px(14.))
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .text_size(px(15.))
+                        .text_color(rgb(WHITE))
+                        .child("Enable"),
+                )
+                .child(switch(
+                    cx,
+                    "multihop-enable",
+                    enabled,
+                    true,
+                    handler(|this, _, cx| {
+                        let v = !this
+                            .relay_constraints()
+                            .map(|c| c.wireguard_constraints.use_multihop)
+                            .unwrap_or(false);
+                        this.with_settings(|st| {
+                            MullvadApp::relay_constraints_mut(st)
+                                .wireguard_constraints
+                                .use_multihop = v;
+                        });
+                        cx.notify();
+                    }),
+                ))
+                .into_any_element(),
+            setting_row(
+                row_label("Entry location", None),
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(
+                        div()
+                            .text_size(px(14.))
+                            .text_color(text_secondary())
+                            .child(entry_label.clone()),
+                    )
+                    .child(icon("icon-chevron-right", px(18.)).text_color(text_secondary())),
+                Some(handler(|this, _, cx| {
+                    this.picking_entry = true;
+                    this.navigate(Screen::SelectLocation, cx);
+                })),
+                cx,
+            )
+            .into_any_element(),
+            setting_row(
+                row_label("Entry server filter", None),
+                icon("icon-chevron-right", px(18.)).text_color(text_secondary()),
+                Some(handler(|this, _, cx| {
+                    this.filter_entry = true;
+                    this.navigate(Screen::LocationFilter, cx);
+                })),
+                cx,
+            )
+            .into_any_element(),
+        ];
         children.extend(self.with_banner(Vec::new()));
         self.scaffold(cx, "Multihop", children)
     }
 
-    pub fn daita_settings_view(&mut self, cx: &mut Context<Self>) -> Div {
+        pub fn daita_settings_view(&mut self, cx: &mut Context<Self>) -> Div {
         let s = self.settings_or_default();
-        let on = s.tunnel_options.wireguard.daita;
-        let mut children: Vec<AnyElement> = vec![
-            (div().flex().justify_center().py(px(8.)).child(
-                img(if on {
-                    "images/daita-on-illustration.svg"
-                } else {
-                    "images/daita-off-illustration.svg"
-                })
-                .w(px(200.)),
-            ))
+        let daita: DaitaSettings = s.tunnel_options.wireguard.daita.clone();
+        let multihop_on = normal(&s.relay_settings)
+            .map(|c| c.wireguard_constraints.use_multihop)
+            .unwrap_or(false);
+        let mut children: Vec<AnyElement> = vec![section_title("DAITA").into_any_element()];
+        if daita.enabled && multihop_on {
+            children.push(
+                info_banner(
+                    "Multihop is being used to enable DAITA for your selected location",
+                    "info",
+                )
+                .into_any_element(),
+            );
+        }
+        children.push(
+            div()
+                .flex()
+                .justify_center()
+                .py(px(8.))
+                .child(
+                    img(if daita.enabled {
+                        "images/daita-on-illustration.svg"
+                    } else {
+                        "images/daita-off-illustration.svg"
+                    })
+                    .w(px(220.)),
+                )
+                .into_any_element(),
+        );
+        children.push(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .children(vec![
+                    body_text(
+                        "DAITA (Defence against AI-guided Traffic Analysis) hides patterns                          in your encrypted VPN traffic.",
+                    )
+                    .into_any_element(),
+                    small_text(
+                        "By using sophisticated AI it’s possible to analyze the traffic of                          data packets going in and out of your device (even if the traffic                          is encrypted).",
+                    )
+                    .into_any_element(),
+                    small_text(
+                        "If an observer monitors these data packets, DAITA makes it                          significantly harder for them to identify which websites you are                          visiting or with whom you are communicating.",
+                    )
+                    .into_any_element(),
+                    small_text(
+                        "DAITA does this by carefully adding network noise and making all                          network packets the same size.",
+                    )
+                    .into_any_element(),
+                    small_text(
+                        "Not all our servers are DAITA-enabled. Therefore, we use multihop                          automatically to enable DAITA with any server.",
+                    )
+                    .into_any_element(),
+                    small_text(
+                        "Attention: This increases network traffic and will also negatively                          affect speed, latency, and battery usage. Use with caution on                          limited plans.",
+                    )
+                    .into_any_element(),
+                ])
+                .into_any_element(),
+        );
+        children.push(div().h(px(8.)).into_any_element());
+        children.push(
+            div()
+                .w_full()
+                .rounded(px(8.))
+                .bg(rgb(BLUE_20))
+                .px(px(16.))
+                .py(px(14.))
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .text_size(px(15.))
+                        .text_color(rgb(WHITE))
+                        .child("Enable"),
+                )
+                .child(switch(
+                    cx,
+                    "daita-enable",
+                    daita.enabled,
+                    true,
+                    handler(|this, _, cx| {
+                        let mut next = this
+                            .settings_or_default()
+                            .tunnel_options
+                            .wireguard
+                            .daita
+                            .clone();
+                        next.enabled = !next.enabled;
+                        this.send(DaemonCmd::SetDaita(next.clone()));
+                        if let Some(st) = &mut this.settings {
+                            st.tunnel_options.wireguard.daita = next;
+                        }
+                        cx.notify();
+                    }),
+                ))
+                .into_any_element(),
+        );
+        let direct_only = !daita.use_multihop_if_necessary;
+        children.push(
+            div()
+                .w_full()
+                .rounded(px(8.))
+                .bg(rgb(BLUE_20))
+                .px(px(16.))
+                .py(px(14.))
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .opacity(if daita.enabled { 1.0 } else { 0.45 })
+                .child(
+                    div()
+                        .text_size(px(15.))
+                        .text_color(rgb(WHITE))
+                        .child("Direct only"),
+                )
+                .child(switch(
+                    cx,
+                    "daita-direct-only",
+                    direct_only,
+                    daita.enabled,
+                    handler(|this, _, cx| {
+                        let mut next = this
+                            .settings_or_default()
+                            .tunnel_options
+                            .wireguard
+                            .daita
+                            .clone();
+                        next.use_multihop_if_necessary =
+                            !next.use_multihop_if_necessary;
+                        this.send(DaemonCmd::SetDaita(next.clone()));
+                        if let Some(st) = &mut this.settings {
+                            st.tunnel_options.wireguard.daita = next;
+                        }
+                        cx.notify();
+                    }),
+                ))
+                .into_any_element(),
+        );
+        children.push(
+            small_text(
+                "By enabling “Direct only” you will have to manually select a server that                  is DAITA-enabled. This can cause you to end up in a blocked state until                  you have selected a compatible server in the “Select location” view.",
+            )
             .into_any_element(),
-            (body_text(
-                "DAITA (Defense Against AI-guided Traffic Analysis) adds dummy traffic and \
-                 packet-size variation to make machine-learning traffic fingerprinting \
-                 significantly harder.",
-            ))
-            .into_any_element(),
-            (div().h(px(8.))).into_any_element(),
-            (toggle_row(
-                cx,
-                "daita-toggle",
-                "DAITA",
-                None,
-                on,
-                true,
-                handler(|this, _, cx| {
-                    let v = !this.settings_or_default().tunnel_options.wireguard.daita;
-                    this.send(DaemonCmd::SetDaita(v));
-                    if let Some(st) = &mut this.settings {
-                        st.tunnel_options.wireguard.daita = v;
-                    }
-                    cx.notify();
-                }),
-            ))
-            .into_any_element(),
-            (div().h(px(8.))).into_any_element(),
-            (small_text(
-                "DAITA may require multihop and can increase battery and data usage. It is \
-                 only available on relays that support it; unsupported relays are excluded \
-                 automatically.",
-            ))
-            .into_any_element(),
-        ];
+        );
         children.extend(self.with_banner(Vec::new()));
         self.scaffold(cx, "DAITA", children)
     }
 
-    pub fn kill_switch_view(&mut self, cx: &mut Context<Self>) -> Div {
+        pub fn kill_switch_view(&mut self, cx: &mut Context<Self>) -> Div {
         let children = vec![
             (body_text(
                 "The kill switch is always active while Mullvad is connected: if the tunnel \

@@ -51,7 +51,7 @@ pub enum DaemonCmd {
     SetEnableIpv6(bool),
     SetUserspaceWireguard(bool),
     SetQuantumResistant(QuantumResistantState),
-    SetDaita(bool),
+    SetDaita(mullvad_types::wireguard::DaitaSettings),
     SetWireguardMtu(Option<u16>),
     SetDnsOptions(DnsOptions),
     SetEnableRecents(bool),
@@ -225,7 +225,7 @@ async fn run(
             tokio::spawn(async move {
                 if let Some(mut raw) = raw_client().await {
                     if let Ok(resp) = raw.get_migration_event(()).await {
-                        let pending = resp.into_inner().scenario != Some(0);
+                        let pending = resp.into_inner().scenario != 0;
                         let _ = tx.send(UiEvent::MigrationPending(pending));
                     }
                 }
@@ -410,7 +410,9 @@ async fn execute(
                 "Quantum-resistant tunnel"
             )
         }
-        DaemonCmd::SetDaita(v) => fire!(client.set_daita_settings(v), "DAITA"),
+        DaemonCmd::SetDaita(settings) => {
+            fire!(client.set_daita_settings(settings), "DAITA")
+        }
         DaemonCmd::SetWireguardMtu(v) => fire!(client.set_wireguard_mtu(v), "WireGuard MTU"),
         DaemonCmd::SetDnsOptions(v) => fire!(client.set_dns_options(v), "DNS options"),
         DaemonCmd::SetEnableRecents(v) => match raw_set_enable_recents(v).await {

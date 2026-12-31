@@ -7,16 +7,13 @@ use serde::{Deserialize, Serialize};
 #[cfg(windows)]
 use std::path::PathBuf;
 use std::{
-    fmt,
+    fmt, iter,
     net::{IpAddr, SocketAddr},
     str::FromStr,
 };
 
-pub mod ipnetwork_sub;
 pub mod obfuscation;
 pub mod proxy;
-#[cfg(feature = "custom-vpn")]
-pub mod wg_config;
 pub mod wireguard;
 
 mod allowed_nets;
@@ -135,12 +132,18 @@ impl fmt::Display for ObfuscationInfo {
 impl From<&Obfuscators> for ObfuscationInfo {
     fn from(config: &Obfuscators) -> Self {
         match config {
-            Obfuscators::Multiplexer { direct, configs } => ObfuscationInfo::Multiplexer {
+            Obfuscators::Multiplexer {
+                direct,
+                configs: (first_obfs, remaining_obfs),
+            } => ObfuscationInfo::Multiplexer {
                 direct: direct.map(|direct| Endpoint {
                     address: direct,
                     protocol: TransportProtocol::Udp,
                 }),
-                obfuscators: configs.iter().map(ObfuscationEndpoint::from).collect(),
+                obfuscators: iter::once(first_obfs)
+                    .chain(remaining_obfs)
+                    .map(ObfuscationEndpoint::from)
+                    .collect(),
             },
             Obfuscators::Single(obfs) => ObfuscationInfo::Single(ObfuscationEndpoint::from(obfs)),
         }

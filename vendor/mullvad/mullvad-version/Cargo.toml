@@ -12,16 +12,15 @@ repository = "https://github.com/mullvad/mullvadvpn-app/"
 license = "GPL-3.0-or-later"
 
 [dependencies]
-proptest = { version = "1.12", optional = true }
+proptest = { version = "1.9", optional = true }
 regex-lite = "0.1"
 serde = { version = "1.0.204", optional = true }
 
 [dev-dependencies]
 # The self-referential dependency is required for enabling the proptest generators in tests.
 mullvad-version = { path = ".", features = ["arbitrary"] }
-proptest = { version = "1.12" }
+proptest = { version = "1.9" }
 
 [features]
 arbitrary = ["dep:proptest"]
-
 

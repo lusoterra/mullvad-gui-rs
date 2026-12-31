@@ -26,15 +26,6 @@ pub enum RelaySettings {
     Normal(RelayConstraints),
 }
 
-impl RelaySettings {
-    pub fn as_custom_tunnel_endpoint(&self) -> Option<&CustomTunnelEndpoint> {
-        match self {
-            Self::CustomTunnelEndpoint(v) => Some(v),
-            Self::Normal(_) => None,
-        }
-    }
-}
-
 impl From<CustomTunnelEndpoint> for RelaySettings {
     fn from(value: CustomTunnelEndpoint) -> Self {
         Self::CustomTunnelEndpoint(value)
@@ -112,26 +103,6 @@ pub struct RelayConstraints {
     pub providers: Constraint<Providers>,
     pub ownership: Constraint<Ownership>,
     pub wireguard_constraints: WireguardConstraints,
-}
-
-impl RelayConstraints {
-    /// Extract the exit location for a recent entry.
-    pub fn extract_recent_exit(&self) -> Result<LocationConstraint, &'static str> {
-        self.location
-            .as_ref()
-            .option()
-            .ok_or("Location must be Constraint::Only")
-            .cloned()
-    }
-
-    /// Extract the entry constraint for a recent entry, if multihop is set to "always".
-    /// Returns `None` for non-multihop.
-    pub fn extract_recent_entry(&self) -> Option<Constraint<LocationConstraint>> {
-        match self.wireguard_constraints.multihop {
-            Multihop::Always => Some(self.wireguard_constraints.entry_location.clone()),
-            _ => None,
-        }
-    }
 }
 
 pub struct RelayConstraintsFormatter<'a> {
@@ -390,7 +361,7 @@ impl fmt::Display for GeographicLocationConstraint {
     }
 }
 
-#[derive(Debug, Copy, Clone, Eq, PartialEq, Deserialize, Serialize)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Deserialize, Serialize, Intersection)]
 pub struct TransportPort {
     pub protocol: TransportProtocol,
     pub port: Constraint<u16>,
@@ -402,37 +373,10 @@ pub struct TransportPort {
 pub struct WireguardConstraints {
     pub ip_version: Constraint<IpVersion>,
     pub allowed_ips: Constraint<AllowedIps>,
-    pub multihop: Multihop,
+    pub use_multihop: bool,
     pub entry_location: Constraint<LocationConstraint>,
     pub entry_providers: Constraint<Providers>,
     pub entry_ownership: Constraint<Ownership>,
-}
-
-/// Possible multihop setting states.
-#[derive(Debug, Default, Clone, Copy, Eq, PartialEq, Deserialize, Serialize)]
-#[cfg_attr(feature = "clap", derive(clap::ValueEnum))]
-pub enum Multihop {
-    /// Always route VPN traffic through multiple relays.
-    #[serde(rename = "always")]
-    Always,
-    /// Depending on the combination of features + location constraints, the VPN may be routed
-    /// through one or more relays.
-    #[default]
-    #[serde(rename = "auto")]
-    Auto,
-    /// Never route VPN traffic through more than one relay.
-    #[serde(rename = "never")]
-    Never,
-}
-
-impl fmt::Display for Multihop {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> Result<(), fmt::Error> {
-        match self {
-            Multihop::Always => "Always".fmt(f),
-            Multihop::Auto => "Auto".fmt(f),
-            Multihop::Never => "Never".fmt(f),
-        }
-    }
 }
 
 pub use allowed_ip::AllowedIps;
@@ -444,7 +388,7 @@ pub mod allowed_ip {
     use serde::{Deserialize, Serialize};
 
     #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
-    pub struct AllowedIps(Vec<IpNetwork>);
+    pub struct AllowedIps(pub Vec<IpNetwork>);
 
     impl Default for AllowedIps {
         fn default() -> Self {
@@ -479,11 +423,6 @@ pub mod allowed_ip {
     /// including allowing all IPs, parsing from string representations, and
     /// converting into a constraint.
     impl AllowedIps {
-        /// All allowed IP networks.
-        pub fn networks(&self) -> &[IpNetwork] {
-            &self.0
-        }
-
         /// Creates an `AllowedIps` instance that allows all IP addresses.
         ///
         /// # Returns
@@ -556,13 +495,13 @@ pub mod allowed_ip {
     /// If the constraint is `Constraint::Any` or `Constraint::Only` with an empty list, it allows all IPs.
     /// Returns a vector of `IpNetwork` containing the resolved allowed IPs.
     pub fn resolve_from_constraint(
-        allowed_ips: Constraint<&AllowedIps>,
+        allowed_ips: &Constraint<AllowedIps>,
         host_ipv4: Option<Ipv4Addr>,
         host_ipv6: Option<Ipv6Addr>,
     ) -> Vec<IpNetwork> {
         match allowed_ips {
             Constraint::Any => AllowedIps::allow_all(),
-            Constraint::Only(ips) if ips.networks().is_empty() => AllowedIps::allow_all(),
+            Constraint::Only(ips) if ips.0.is_empty() => AllowedIps::allow_all(),
             Constraint::Only(ips) => ips.clone(),
         }
         .resolve(host_ipv4, host_ipv6)
@@ -571,13 +510,13 @@ pub mod allowed_ip {
 
 impl WireguardConstraints {
     /// Enable or disable multihop.
-    pub fn multihop(&mut self, multihop: Multihop) {
-        self.multihop = multihop
+    pub fn use_multihop(&mut self, multihop: bool) {
+        self.use_multihop = multihop
     }
 
-    /// Check if multihop may be in effect.
-    pub fn multihop_entry(&self) -> Option<&LocationConstraint> {
-        self.entry_location.as_ref().option()
+    /// Check if multihop is enabled.
+    pub fn multihop(&self) -> bool {
+        self.use_multihop
     }
 }
 
@@ -588,15 +527,16 @@ pub struct WireguardConstraintsFormatter<'a> {
 
 impl fmt::Display for WireguardConstraintsFormatter<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // FIXME: What is going on with this formatting ??
         if let Constraint::Only(ip_version) = self.constraints.ip_version {
             write!(f, ", {ip_version},")?;
         }
-        if let Some(entry) = self.constraints.multihop_entry() {
-            let location = LocationConstraintFormatter {
-                constraint: entry,
-                custom_lists: self.custom_lists,
-            };
+        if self.constraints.multihop() {
+            let location = self.constraints.entry_location.as_ref().map(|location| {
+                LocationConstraintFormatter {
+                    constraint: location,
+                    custom_lists: self.custom_lists,
+                }
+            });
             write!(f, ", multihop entry {location}")?;
         }
         Ok(())
@@ -616,6 +556,21 @@ pub enum SelectedObfuscation {
     Shadowsocks,
     Quic,
     Lwo,
+}
+
+impl Intersection for SelectedObfuscation {
+    fn intersection(self, other: Self) -> Option<Self>
+    where
+        Self: PartialEq,
+        Self: Sized,
+    {
+        match (self, other) {
+            (left, SelectedObfuscation::Auto) => Some(left),
+            (SelectedObfuscation::Auto, right) => Some(right),
+            (left, right) if left == right => Some(left),
+            _ => None,
+        }
+    }
 }
 
 impl fmt::Display for SelectedObfuscation {
@@ -728,101 +683,89 @@ pub struct ObfuscationSettings {
     pub lwo: LwoSettings,
 }
 
-#[derive(Debug, Clone, Eq, PartialEq, Deserialize, Serialize)]
-pub struct ObfuscationConstraint {
-    pub direct: Option<WireguardPortSettings>,
-    pub quic: bool,
-    pub udp2tcp: Option<Udp2TcpObfuscationSettings>,
-    pub shadowsocks: Option<ShadowsocksSettings>,
-    pub lwo: Option<LwoSettings>,
-}
-
-impl ObfuscationConstraint {
-    /// Disable all obfuscation methods. Not a valid state for the type, but used below for convenience.
-    fn disabled() -> Self {
-        Self {
-            direct: None,
-            quic: false,
-            udp2tcp: None,
-            shadowsocks: None,
-            lwo: None,
-        }
-    }
-
-    /// Enable all obfuscation methods with default settings, i.e. any port.
-    pub fn auto() -> Self {
-        Self {
-            direct: Some(Default::default()),
-            quic: true,
-            udp2tcp: Some(Default::default()),
-            shadowsocks: Some(Default::default()),
-            lwo: Some(Default::default()),
-        }
-    }
-
-    /// Enable only direct (plain WireGuard) with the given port settings.
-    pub fn direct(settings: WireguardPortSettings) -> Self {
-        Self {
-            direct: Some(settings),
-            ..Self::disabled()
-        }
-    }
-    /// Enable only QUIC.
-    pub fn quic() -> Self {
-        Self {
-            quic: true,
-            ..Self::disabled()
-        }
-    }
-    /// Enable only UDP-over-TCP.
-    pub fn udp2tcp(settings: Udp2TcpObfuscationSettings) -> Self {
-        Self {
-            udp2tcp: Some(settings),
-            ..Self::disabled()
-        }
-    }
-    /// Enable only Shadowsocks.
-    pub fn shadowsocks(settings: ShadowsocksSettings) -> Self {
-        Self {
-            shadowsocks: Some(settings),
-            ..Self::disabled()
-        }
-    }
-    /// Enable only LWO.
-    pub fn lwo(settings: LwoSettings) -> Self {
-        Self {
-            lwo: Some(settings),
-            ..Self::disabled()
-        }
-    }
-}
-
-impl Default for ObfuscationConstraint {
-    /// Returns a default `ObfuscationConstraint` with all obfuscation methods enabled.
-    fn default() -> Self {
-        Self::auto()
-    }
-}
-
-/// Convert [`ObfuscationSettings`] into an [`ObfuscationConstraint`].
+/// Represents a specific obfuscation method (or explicit "off").
 ///
-/// `SelectedObfuscation::Auto` enables every method, preserving the protocol-specific
-/// constraints from [`ObfuscationSettings`]. Any other selection enables only the chosen
-/// method.
+/// This enum does *not* have an `Auto` variant — that role is played by
+/// `Constraint::Any` on the wrapping `Constraint<ObfuscationMode>`.
+#[derive(Debug, Clone, Eq, PartialEq, Intersection)]
+pub enum ObfuscationMode {
+    Off,
+    Port(WireguardPortSettings),
+    Udp2tcp(Udp2TcpObfuscationSettings),
+    Shadowsocks(ShadowsocksSettings),
+    Quic,
+    Lwo(LwoSettings),
+}
+
+impl ObfuscationMode {
+    pub fn into_settings(self) -> ObfuscationSettings {
+        let selected_obfuscation = match self {
+            ObfuscationMode::Off => SelectedObfuscation::Off,
+            ObfuscationMode::Quic => SelectedObfuscation::Quic,
+            ObfuscationMode::Lwo(settings) => {
+                return ObfuscationSettings {
+                    selected_obfuscation: SelectedObfuscation::Lwo,
+                    lwo: settings,
+                    ..Default::default()
+                };
+            }
+            ObfuscationMode::Port(wireguard_port) => {
+                return ObfuscationSettings {
+                    selected_obfuscation: SelectedObfuscation::WireguardPort,
+                    wireguard_port,
+                    ..Default::default()
+                };
+            }
+            ObfuscationMode::Udp2tcp(settings) => {
+                return ObfuscationSettings {
+                    selected_obfuscation: SelectedObfuscation::Udp2Tcp,
+                    udp2tcp: settings,
+                    ..Default::default()
+                };
+            }
+            ObfuscationMode::Shadowsocks(settings) => {
+                return ObfuscationSettings {
+                    selected_obfuscation: SelectedObfuscation::Shadowsocks,
+                    shadowsocks: settings,
+                    ..Default::default()
+                };
+            }
+        };
+        ObfuscationSettings {
+            selected_obfuscation,
+            ..Default::default()
+        }
+    }
+}
+
+pub fn obfuscation_to_settings(constraint: Constraint<ObfuscationMode>) -> ObfuscationSettings {
+    match constraint {
+        Constraint::Any => ObfuscationSettings {
+            selected_obfuscation: SelectedObfuscation::Auto,
+            ..Default::default()
+        },
+        Constraint::Only(mode) => mode.into_settings(),
+    }
+}
+
+/// Convert [`ObfuscationSettings`] into a `Constraint<ObfuscationMode>`.
+///
+/// `SelectedObfuscation::Auto` maps to `Constraint::Any`.
+///
+/// Note: this drops protocol-specific constraints from [`ObfuscationSettings`]
+/// when the selected obfuscation type is auto.
 pub fn obfuscation_constraint_from_settings(
     obfuscation: ObfuscationSettings,
-) -> ObfuscationConstraint {
+) -> Constraint<ObfuscationMode> {
     use SelectedObfuscation::*;
     match obfuscation.selected_obfuscation {
-        Auto => ObfuscationConstraint::auto(), // NOTE: auto does _not_ respect settings of individual methods
-        Off => ObfuscationConstraint::direct(WireguardPortSettings {
-            port: Constraint::Any,
-        }),
-        WireguardPort => ObfuscationConstraint::direct(obfuscation.wireguard_port),
-        Udp2Tcp => ObfuscationConstraint::udp2tcp(obfuscation.udp2tcp),
-        Shadowsocks => ObfuscationConstraint::shadowsocks(obfuscation.shadowsocks),
-        Quic => ObfuscationConstraint::quic(),
-        Lwo => ObfuscationConstraint::lwo(obfuscation.lwo),
+        Auto => Constraint::Any,
+        Off => Constraint::Only(ObfuscationMode::Off),
+        WireguardPort => Constraint::Only(ObfuscationMode::Port(obfuscation.wireguard_port)),
+        Udp2Tcp => Constraint::Only(ObfuscationMode::Udp2tcp(obfuscation.udp2tcp)),
+        Shadowsocks => Constraint::Only(ObfuscationMode::Shadowsocks(obfuscation.shadowsocks)),
+        Quic => Constraint::Only(ObfuscationMode::Quic),
+        Lwo => Constraint::Only(ObfuscationMode::Lwo(obfuscation.lwo)),
     }
 }
 
@@ -903,35 +846,6 @@ mod tests {
                 .parse::<GeographicLocationConstraint>()
                 .unwrap(),
             GeographicLocationConstraint::hostname("se", "got", "se-got-wg-101")
-        );
-    }
-
-    /// When obfuscation is set to automatic in [`ObfuscationSettings`], the query should
-    /// enable every method, but discard each method's port setting.
-    #[test]
-    fn test_auto_obfuscation_settings() {
-        let query = super::obfuscation_constraint_from_settings(ObfuscationSettings {
-            selected_obfuscation: SelectedObfuscation::Auto,
-            udp2tcp: Udp2TcpObfuscationSettings {
-                port: Constraint::Only(1),
-            },
-            shadowsocks: ShadowsocksSettings {
-                port: Constraint::Only(2),
-            },
-            wireguard_port: Constraint::Only(3).into(),
-            lwo: LwoSettings {
-                port: Constraint::Only(4),
-            },
-        });
-        assert_eq!(
-            query,
-            ObfuscationConstraint {
-                direct: Some(WireguardPortSettings::default()),
-                quic: true,
-                udp2tcp: Some(Udp2TcpObfuscationSettings::default()),
-                shadowsocks: Some(ShadowsocksSettings::default()),
-                lwo: Some(LwoSettings::default()),
-            }
         );
     }
 }

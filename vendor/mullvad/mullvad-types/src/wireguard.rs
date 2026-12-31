@@ -4,11 +4,13 @@ use serde::{Deserialize, Deserializer, Serialize};
 use std::{fmt, str::FromStr, time::Duration};
 use talpid_types::net::wireguard;
 
+use crate::Intersection;
+
 pub const MIN_ROTATION_INTERVAL: Duration = Duration::from_hours(24);
 pub const MAX_ROTATION_INTERVAL: Duration = Duration::from_hours(30 * 24);
 pub const DEFAULT_ROTATION_INTERVAL: Duration = MAX_ROTATION_INTERVAL;
 
-#[derive(Serialize, Deserialize, Default, Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Default, Copy, Clone, Debug, PartialEq, Eq, Intersection)]
 #[serde(rename_all = "lowercase")]
 #[cfg_attr(feature = "clap", derive(clap::ValueEnum))]
 pub enum QuantumResistantState {
@@ -55,6 +57,35 @@ impl FromStr for QuantumResistantState {
 #[derive(thiserror::Error, Debug, Clone, PartialEq, Eq)]
 #[error("Not a valid state")]
 pub struct QuantumResistantStateParseError;
+
+#[cfg(daita)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct DaitaSettings {
+    pub enabled: bool,
+
+    #[serde(default = "DaitaSettings::default_use_multihop_if_necessary")]
+    /// Whether to use multihop if the selected relay is not DAITA-compatible. Note that this is
+    /// the inverse of of "Direct only" in the GUI.
+    pub use_multihop_if_necessary: bool,
+}
+
+#[cfg(daita)]
+impl DaitaSettings {
+    /// This setting should be enabled by default.
+    const fn default_use_multihop_if_necessary() -> bool {
+        true
+    }
+}
+
+#[cfg(daita)]
+impl Default for DaitaSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            use_multihop_if_necessary: Self::default_use_multihop_if_necessary(),
+        }
+    }
+}
 
 /// Contains account specific wireguard data
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -194,7 +225,8 @@ pub struct TunnelOptions {
     /// Obtain a PSK using the relay config client.
     pub quantum_resistant: QuantumResistantState,
     /// Configure DAITA
-    pub daita: bool,
+    #[cfg(daita)]
+    pub daita: DaitaSettings,
     /// Use userspace WireGuard.
     pub userspace: bool,
     /// Interval used for automatic key rotation
@@ -207,7 +239,8 @@ impl Default for TunnelOptions {
         TunnelOptions {
             mtu: None,
             quantum_resistant: QuantumResistantState::default(),
-            daita: false,
+            #[cfg(daita)]
+            daita: DaitaSettings::default(),
             userspace: false,
             rotation_interval: None,
         }
@@ -219,7 +252,8 @@ impl TunnelOptions {
         wireguard::TunnelOptions {
             mtu: self.mtu,
             quantum_resistant: self.quantum_resistant.enabled(),
-            daita: self.daita,
+            #[cfg(daita)]
+            daita: self.daita.enabled,
             userspace: self.userspace,
         }
     }

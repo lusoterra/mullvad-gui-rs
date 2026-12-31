@@ -45,7 +45,7 @@ pub struct SettingsKeyList {
 /// latest version that exists in `SettingsVersion`.
 /// This should be bumped when a new version is introduced along with a migration
 /// being added to `mullvad-daemon`.
-pub const CURRENT_SETTINGS_VERSION: SettingsVersion = SettingsVersion::V18;
+pub const CURRENT_SETTINGS_VERSION: SettingsVersion = SettingsVersion::V17;
 
 #[derive(Debug, PartialEq, Eq, PartialOrd, Clone, Copy)]
 #[repr(u32)]
@@ -66,7 +66,6 @@ pub enum SettingsVersion {
     V15 = 15,
     V16 = 16,
     V17 = 17,
-    V18 = 18,
 }
 
 impl<'de> Deserialize<'de> for SettingsVersion {
@@ -91,7 +90,6 @@ impl<'de> Deserialize<'de> for SettingsVersion {
             v if v == SettingsVersion::V15 as u32 => Ok(SettingsVersion::V15),
             v if v == SettingsVersion::V16 as u32 => Ok(SettingsVersion::V16),
             v if v == SettingsVersion::V17 as u32 => Ok(SettingsVersion::V17),
-            v if v == SettingsVersion::V18 as u32 => Ok(SettingsVersion::V18),
             v => Err(serde::de::Error::custom(format!(
                 "{v} is not a valid SettingsVersion"
             ))),
@@ -141,7 +139,7 @@ pub struct Settings {
     /// Specifies settings schema version
     pub settings_version: SettingsVersion,
     /// Stores the user's recently connected locations. If None recents have been disabled by the user.
-    pub recents: Option<Recents>,
+    pub recents: Option<Vec<Recent>>,
     /// A randomly generated number used as input when determining if the client should update. Note that this
     /// number is not solely responsible for determining _when_ the client should be updated, but
     /// it is expected to be fairly unique.
@@ -151,14 +149,65 @@ pub struct Settings {
     pub rollout_threshold_seed: Option<u32>,
 }
 
-/// Recently connected locations, split into exit locations and multihop entry constraints.
-///
-/// `exits` is used for singlehop, multihop "when needed", and the exit relays of multihop "always".
-/// `entries` is used only for the entry relays of multihop "always".
-#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize, Default)]
-pub struct Recents {
-    pub exits: Vec<LocationConstraint>,
-    pub entries: Vec<Constraint<LocationConstraint>>,
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub enum Recent {
+    Singlehop(LocationConstraint),
+    Multihop {
+        entry: LocationConstraint,
+        exit: LocationConstraint,
+    },
+}
+
+impl TryFrom<&RelaySettings> for Recent {
+    type Error = &'static str;
+
+    fn try_from(value: &RelaySettings) -> Result<Self, Self::Error> {
+        match value {
+            RelaySettings::CustomTunnelEndpoint(_) => {
+                Err("Cannot convert CustomTunnelEndpoint to Recent")
+            }
+            RelaySettings::Normal(constraints) => {
+                let location = constraints
+                    .location
+                    .as_ref()
+                    .option()
+                    .ok_or("Location must be Constraint::Only")?
+                    .clone();
+
+                let recent = if constraints.wireguard_constraints.use_multihop {
+                    let entry = constraints
+                        .wireguard_constraints
+                        .entry_location
+                        .as_ref()
+                        .option()
+                        .ok_or("Location must be Constraint::Only")?
+                        .clone();
+
+                    if matches!(
+                        entry,
+                        LocationConstraint::Location(GeographicLocationConstraint::Hostname(..))
+                    ) && matches!(
+                        location,
+                        LocationConstraint::Location(GeographicLocationConstraint::Hostname(..))
+                    ) && entry == location
+                    {
+                        return Err(
+                            "Multihop recent cannot have identical (country, city, host) triple.",
+                        );
+                    }
+
+                    Recent::Multihop {
+                        entry,
+                        exit: location,
+                    }
+                } else {
+                    Recent::Singlehop(location)
+                };
+
+                Ok(recent)
+            }
+        }
+    }
 }
 
 #[cfg(any(windows, target_os = "android", target_os = "macos"))]
@@ -271,7 +320,7 @@ impl Default for Settings {
             #[cfg(any(windows, target_os = "android", target_os = "macos"))]
             split_tunnel: SplitTunnelSettings::default(),
             settings_version: CURRENT_SETTINGS_VERSION,
-            recents: Some(Recents::default()),
+            recents: Some(vec![]),
             #[cfg(not(target_os = "android"))]
             rollout_threshold_seed: None,
         }
@@ -323,48 +372,20 @@ impl Settings {
         }
     }
 
-    // Add the current RelaySettings to the recents lists. If recents are disabled do nothing.
+    // Add the current RelaySettings to the recents list. If recents are disabled do nothing.
     pub fn update_recents(&mut self) {
-        let Some(recents) = self.recents.as_mut() else {
-            return;
-        };
-
-        let RelaySettings::Normal(constraints) = &self.relay_settings else {
-            log::debug!("Cannot create recent from custom tunnel endpoint");
-            return;
-        };
-
-        let exit_location = match constraints.extract_recent_exit() {
-            Ok(location) => location,
-            Err(e) => {
-                log::debug!("Failed to extract recent exit from relay settings: {e}");
-                return;
+        if let Some(recents) = self.recents.as_mut() {
+            match Recent::try_from(&self.relay_settings) {
+                Ok(new_recent) => {
+                    recents.retain(|r| *r != new_recent);
+                    recents.insert(0, new_recent);
+                    recents.truncate(Self::RECENTS_MAX_COUNT);
+                }
+                Err(e) => {
+                    log::debug!("Failed to convert {:?} to recent: {e}", recents);
+                }
             }
-        };
-
-        let entry_constraint = constraints.extract_recent_entry();
-
-        // Validate that multihop entry and exit are not the same hostname.
-        if let Some(Constraint::Only(entry)) = &entry_constraint
-            && matches!(
-                entry,
-                LocationConstraint::Location(GeographicLocationConstraint::Hostname(..))
-            )
-            && *entry == exit_location
-        {
-            log::debug!("Skipping recent: multihop entry and exit cannot be the same hostname");
-            return;
         }
-
-        if let Some(entry_constraint) = entry_constraint {
-            recents.entries.retain(|r| *r != entry_constraint);
-            recents.entries.insert(0, entry_constraint);
-            recents.entries.truncate(Self::RECENTS_MAX_COUNT);
-        }
-
-        recents.exits.retain(|r| *r != exit_location);
-        recents.exits.insert(0, exit_location);
-        recents.exits.truncate(Self::RECENTS_MAX_COUNT);
     }
 }
 
@@ -375,6 +396,7 @@ pub struct TunnelOptions {
     /// Contains wireguard tunnel options.
     pub wireguard: wireguard::TunnelOptions,
 
+    // TODO: should this still exist?
     /// Contains generic tunnel options that may apply to more than a single tunnel type.
     pub generic: GenericTunnelOptions,
     /// DNS options.

@@ -20,8 +20,6 @@ pub struct TunnelParameters {
     pub options: TunnelOptions,
     pub generic_options: GenericTunnelOptions,
     pub obfuscation: Option<super::obfuscation::Obfuscators>,
-    #[cfg(feature = "custom-vpn")]
-    pub custom_vpn: Option<CustomVpnConfig>,
 }
 
 impl TunnelParameters {
@@ -57,18 +55,11 @@ impl TunnelParameters {
 
     /// Whether to use userspace WireGuard.
     pub fn use_userspace_wg(&self) -> bool {
-        // Custom VPN requires the gotatun device graph; the kernel backend has no such path.
-        let pvpn = cfg_select! {
-            feature = "custom-vpn" => self.custom_vpn.is_some(),
-            _ => false,
-        };
-
         cfg!(target_os = "macos")
             || self.options.userspace
             || self.options.daita
             // Always prefer GotaTun for multihop on Windows
             || (cfg!(target_os = "windows") && self.connection.exit_peer.is_some())
-            || pvpn
     }
 }
 
@@ -81,9 +72,6 @@ pub struct ConnectionConfig {
     /// Gateway used by the tunnel (a private address).
     pub ipv4_gateway: Ipv4Addr,
     pub ipv6_gateway: Option<Ipv6Addr>,
-    /// Networks to route into the tunnel. If not set, this is the union of peers' allowed IPs.
-    #[serde(default)]
-    pub routes: Option<Vec<IpNetwork>>,
     #[cfg(target_os = "linux")]
     pub fwmark: Option<u32>,
 }
@@ -147,7 +135,7 @@ pub struct TunnelOptions {
 }
 
 /// Wireguard x25519 private key
-#[derive(Clone)]
+#[derive(Clone, Zeroize, ZeroizeOnDrop)]
 pub struct PrivateKey(x25519_dalek::StaticSecret);
 
 impl PrivateKey {
@@ -190,13 +178,13 @@ impl cmp::Eq for PrivateKey {}
 
 impl fmt::Debug for PrivateKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{self}")
+        write!(f, "{}", &self)
     }
 }
 
 impl fmt::Display for PrivateKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", STANDARD.encode((self.0).to_bytes()))
+        write!(f, "{}", &STANDARD.encode((self.0).to_bytes()))
     }
 }
 
@@ -302,13 +290,13 @@ impl cmp::Eq for PublicKey {}
 
 impl fmt::Debug for PublicKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{self}")
+        write!(f, "{}", &self)
     }
 }
 
 impl fmt::Display for PublicKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.to_base64())
+        write!(f, "{}", &self.to_base64())
     }
 }
 
@@ -340,15 +328,9 @@ impl From<Box<[u8; 32]>> for PresharedKey {
 
 impl fmt::Debug for PresharedKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", STANDARD.encode(self.as_bytes()))
+        write!(f, "{}", &STANDARD.encode(self.as_bytes()))
     }
 }
-
-#[cfg(feature = "custom-vpn")]
-mod custom_vpn;
-
-#[cfg(feature = "custom-vpn")]
-pub use custom_vpn::*;
 
 fn serialize_key<S>(key: &[u8; 32], serializer: S) -> Result<S::Ok, S::Error>
 where

@@ -3,7 +3,6 @@ use std::{
     fmt::{Debug, Display},
 };
 
-use crate::relay_constraints::Multihop;
 use crate::settings::{DnsState, Settings};
 use serde::{Deserialize, Serialize};
 use talpid_types::net::{ObfuscationInfo, ObfuscationType, TunnelEndpoint};
@@ -68,10 +67,7 @@ impl FromIterator<FeatureIndicator> for FeatureIndicators {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum FeatureIndicator {
     QuantumResistance,
-    /// Mutually exclusive with MultihopAuto
     Multihop,
-    /// Mutually exclusive with Multihop
-    MultihopAuto,
     SplitTunneling,
     LockdownMode,
     WireguardPort,
@@ -84,8 +80,13 @@ pub enum FeatureIndicator {
     CustomDns,
     ServerIpOverride,
     CustomMtu,
+    /// Whether DAITA (without multihop) is in use.
+    /// Mutually exclusive with [FeatureIndicator::DaitaMultihop].
     Daita,
-    CustomVpn,
+
+    /// Whether DAITA (with multihop) is in use.
+    /// Mutually exclusive with [FeatureIndicator::Daita] and [FeatureIndicator::Multihop].
+    DaitaMultihop,
 }
 
 impl FeatureIndicator {
@@ -93,7 +94,6 @@ impl FeatureIndicator {
         match self {
             FeatureIndicator::QuantumResistance => "Quantum Resistance",
             FeatureIndicator::Multihop => "Multihop",
-            FeatureIndicator::MultihopAuto => "Multihop (Automatic)",
             FeatureIndicator::SplitTunneling => "Split Tunneling",
             FeatureIndicator::LockdownMode => "Lockdown Mode",
             FeatureIndicator::WireguardPort => "WireGuard Port",
@@ -107,7 +107,7 @@ impl FeatureIndicator {
             FeatureIndicator::ServerIpOverride => "Server Ip Override",
             FeatureIndicator::CustomMtu => "Custom MTU",
             FeatureIndicator::Daita => "DAITA",
-            FeatureIndicator::CustomVpn => "Custom VPN",
+            FeatureIndicator::DaitaMultihop => "DAITA: Multihop",
         }
     }
 }
@@ -130,7 +130,6 @@ pub fn compute_feature_indicators(
     settings: &Settings,
     endpoint: &TunnelEndpoint,
     server_ip_override: bool,
-    custom_vpn_active: bool,
 ) -> FeatureIndicators {
     #[cfg(any(windows, target_os = "android", target_os = "macos"))]
     let split_tunneling = settings.split_tunnel.enable_exclusions;
@@ -167,19 +166,25 @@ pub fn compute_feature_indicators(
 
     let mtu = settings.tunnel_options.wireguard.mtu.is_some();
 
-    let daita = endpoint.daita;
+    let mut daita_multihop = false;
+    let mut multihop = false;
 
-    let (multihop, multihop_auto) = match &settings.relay_settings {
-        crate::relay_constraints::RelaySettings::Normal(constraints) => {
-            match constraints.wireguard_constraints.multihop {
-                Multihop::Always => (endpoint.entry_endpoint.is_some(), false),
-                Multihop::Never => (false, false),
-                // Detect whether we're using multihop, but it is not explicitly enabled.
-                Multihop::Auto => (false, endpoint.entry_endpoint.is_some()),
-            }
+    if let crate::relay_constraints::RelaySettings::Normal(constraints) = &settings.relay_settings {
+        multihop =
+            endpoint.entry_endpoint.is_some() && constraints.wireguard_constraints.use_multihop;
+
+        #[cfg(daita)]
+        {
+            // Detect whether we're using multihop, but it is not explicitly enabled.
+            daita_multihop = endpoint.daita
+                && endpoint.entry_endpoint.is_some()
+                && !constraints.wireguard_constraints.use_multihop
         }
-        _ => (false, false),
     };
+
+    // Daita is mutually exclusive with DaitaMultihop
+    #[cfg(daita)]
+    let daita = endpoint.daita && !daita_multihop;
 
     let protocol_features = vec![
         (split_tunneling, FeatureIndicator::SplitTunneling),
@@ -191,15 +196,15 @@ pub fn compute_feature_indicators(
         (lockdown_mode, FeatureIndicator::LockdownMode),
         (quantum_resistant, FeatureIndicator::QuantumResistance),
         (multihop, FeatureIndicator::Multihop),
-        (multihop_auto, FeatureIndicator::MultihopAuto),
         (wireguard_port, FeatureIndicator::WireguardPort),
         (udp_tcp, FeatureIndicator::Udp2Tcp),
         (shadowsocks, FeatureIndicator::Shadowsocks),
         (quic, FeatureIndicator::Quic),
         (lwo, FeatureIndicator::Lwo),
         (mtu, FeatureIndicator::CustomMtu),
+        #[cfg(daita)]
         (daita, FeatureIndicator::Daita),
-        (custom_vpn_active, FeatureIndicator::CustomVpn),
+        (daita_multihop, FeatureIndicator::DaitaMultihop),
     ];
 
     // use the booleans to filter into a list of only the active features
@@ -219,11 +224,6 @@ mod tests {
 
     use super::*;
 
-    /// Compute the feature indicators without a server IP override or custom VPN handshake.
-    fn compute(settings: &Settings, endpoint: &TunnelEndpoint) -> FeatureIndicators {
-        compute_feature_indicators(settings, endpoint, false, false)
-    }
-
     #[test]
     fn test_one_indicator_at_a_time() {
         let mut settings = Settings::default();
@@ -242,7 +242,7 @@ mod tests {
         let mut expected_indicators: FeatureIndicators = [].into_iter().collect();
 
         assert_eq!(
-            compute(&settings, &endpoint),
+            compute_feature_indicators(&settings, &endpoint, false),
             expected_indicators,
             "The default settings and TunnelEndpoint should not have any feature indicators. \
             If this is not true anymore, please update this test."
@@ -251,7 +251,10 @@ mod tests {
         settings.lockdown_mode = true;
         expected_indicators.0.insert(FeatureIndicator::LockdownMode);
 
-        assert_eq!(compute(&settings, &endpoint), expected_indicators);
+        assert_eq!(
+            compute_feature_indicators(&settings, &endpoint, false),
+            expected_indicators
+        );
 
         settings
             .tunnel_options
@@ -263,29 +266,41 @@ mod tests {
             .0
             .insert(FeatureIndicator::DnsContentBlockers);
 
-        assert_eq!(compute(&settings, &endpoint), expected_indicators);
+        assert_eq!(
+            compute_feature_indicators(&settings, &endpoint, false),
+            expected_indicators
+        );
 
         settings.allow_lan = true;
 
         expected_indicators.0.insert(FeatureIndicator::LanSharing);
 
-        assert_eq!(compute(&settings, &endpoint), expected_indicators);
+        assert_eq!(
+            compute_feature_indicators(&settings, &endpoint, false),
+            expected_indicators
+        );
 
         endpoint.quantum_resistant = true;
         expected_indicators
             .0
             .insert(FeatureIndicator::QuantumResistance);
-        assert_eq!(compute(&settings, &endpoint), expected_indicators);
+        assert_eq!(
+            compute_feature_indicators(&settings, &endpoint, false),
+            expected_indicators
+        );
 
         endpoint.entry_endpoint = Some(Endpoint {
             address: SocketAddr::from(([1, 2, 3, 4], 443)),
             protocol: TransportProtocol::Tcp,
         });
         if let RelaySettings::Normal(constraints) = &mut settings.relay_settings {
-            constraints.wireguard_constraints.multihop = Multihop::Always;
+            constraints.wireguard_constraints.use_multihop = true;
         };
         expected_indicators.0.insert(FeatureIndicator::Multihop);
-        assert_eq!(compute(&settings, &endpoint), expected_indicators);
+        assert_eq!(
+            compute_feature_indicators(&settings, &endpoint, false),
+            expected_indicators
+        );
 
         endpoint.obfuscation = Some(ObfuscationInfo::Single(ObfuscationEndpoint {
             endpoint: Endpoint {
@@ -295,14 +310,20 @@ mod tests {
             obfuscation_type: ObfuscationType::Udp2Tcp,
         }));
         expected_indicators.0.insert(FeatureIndicator::Udp2Tcp);
-        assert_eq!(compute(&settings, &endpoint), expected_indicators);
+        assert_eq!(
+            compute_feature_indicators(&settings, &endpoint, false),
+            expected_indicators
+        );
         let Some(ObfuscationInfo::Single(ref mut obfs)) = endpoint.obfuscation else {
             unreachable!()
         };
         obfs.obfuscation_type = ObfuscationType::Shadowsocks;
         expected_indicators.0.remove(&FeatureIndicator::Udp2Tcp);
         expected_indicators.0.insert(FeatureIndicator::Shadowsocks);
-        assert_eq!(compute(&settings, &endpoint), expected_indicators);
+        assert_eq!(
+            compute_feature_indicators(&settings, &endpoint, false),
+            expected_indicators
+        );
         // Check that custom Port triggers a feature indicator.
         {
             // Stash the currently selected obfuscation method and reset it after checking for the
@@ -313,7 +334,10 @@ mod tests {
             expected_indicators
                 .0
                 .insert(FeatureIndicator::WireguardPort);
-            assert_eq!(compute(&settings, &endpoint), expected_indicators);
+            assert_eq!(
+                compute_feature_indicators(&settings, &endpoint, false),
+                expected_indicators
+            );
 
             settings.obfuscation_settings.selected_obfuscation = prev;
             expected_indicators
@@ -323,35 +347,74 @@ mod tests {
 
         settings.tunnel_options.wireguard.mtu = Some(1300);
         expected_indicators.0.insert(FeatureIndicator::CustomMtu);
-        assert_eq!(compute(&settings, &endpoint), expected_indicators);
+        assert_eq!(
+            compute_feature_indicators(&settings, &endpoint, false),
+            expected_indicators
+        );
 
-        endpoint.daita = true;
-        expected_indicators.0.insert(FeatureIndicator::Daita);
-        assert_eq!(compute(&settings, &endpoint), expected_indicators);
+        #[cfg(daita)]
+        {
+            endpoint.daita = true;
+            expected_indicators.0.insert(FeatureIndicator::Daita);
+            assert_eq!(
+                compute_feature_indicators(&settings, &endpoint, false),
+                expected_indicators
+            );
 
-        // Here we mock that multihop was automatically enabled by necessity.
-        // We enable Multihop::Auto setting while keeping the entry relay.
-        // In this scenario, we should still get a Multihop indicator.
-        if let RelaySettings::Normal(constraints) = &mut settings.relay_settings {
-            constraints.wireguard_constraints.multihop = Multihop::Auto;
-            expected_indicators.0.insert(FeatureIndicator::MultihopAuto);
+            // Should not change regardless of whether `use_multihop_if_necessary` is true, since
+            // multihop is enabled explicitly
+            settings
+                .tunnel_options
+                .wireguard
+                .daita
+                .use_multihop_if_necessary = false;
+            assert_eq!(
+                compute_feature_indicators(&settings, &endpoint, false),
+                expected_indicators,
+            );
+
+            // Here we mock that multihop was automatically enabled by DAITA.
+            // We enable `use_multihop_if_necessary` again and disable the multihop setting, while
+            // keeping the entry relay. In this scenario, we should still get a Multihop
+            // indicator.
+            settings
+                .tunnel_options
+                .wireguard
+                .daita
+                .use_multihop_if_necessary = true;
+            if let RelaySettings::Normal(constraints) = &mut settings.relay_settings {
+                constraints.wireguard_constraints.use_multihop = false;
+            };
+            expected_indicators
+                .0
+                .insert(FeatureIndicator::DaitaMultihop);
+            expected_indicators.0.remove(&FeatureIndicator::Daita);
             expected_indicators.0.remove(&FeatureIndicator::Multihop);
-        };
-        assert_eq!(compute(&settings, &endpoint), expected_indicators,);
+            assert_eq!(
+                compute_feature_indicators(&settings, &endpoint, false),
+                expected_indicators,
+                "DaitaDirectOnly should be enabled"
+            );
 
-        // If we also remove the entry relay, we should not get a multihop indicator
-        endpoint.entry_endpoint = None;
-        expected_indicators
-            .0
-            .remove(&FeatureIndicator::MultihopAuto);
-        assert_eq!(compute(&settings, &endpoint), expected_indicators,);
+            // If we also remove the entry relay, we should not get a multihop indicator
+            expected_indicators.0.insert(FeatureIndicator::Daita);
+            endpoint.entry_endpoint = None;
+            expected_indicators.0.remove(&FeatureIndicator::Multihop);
+            expected_indicators
+                .0
+                .remove(&FeatureIndicator::DaitaMultihop);
+            assert_eq!(
+                compute_feature_indicators(&settings, &endpoint, false),
+                expected_indicators,
+                "DaitaDirectOnly should be enabled"
+            );
+        }
 
         // NOTE: If this match statement fails to compile, it means that a new feature indicator has
         // been added. Please update this test to include the new feature indicator.
         match FeatureIndicator::QuantumResistance {
             FeatureIndicator::QuantumResistance => {}
             FeatureIndicator::Multihop => {}
-            FeatureIndicator::MultihopAuto => {}
             FeatureIndicator::SplitTunneling => {}
             FeatureIndicator::LockdownMode => {}
             FeatureIndicator::WireguardPort => {}
@@ -365,7 +428,7 @@ mod tests {
             FeatureIndicator::ServerIpOverride => {}
             FeatureIndicator::CustomMtu => {}
             FeatureIndicator::Daita => {}
-            FeatureIndicator::CustomVpn => {}
+            FeatureIndicator::DaitaMultihop => {}
         }
     }
 }

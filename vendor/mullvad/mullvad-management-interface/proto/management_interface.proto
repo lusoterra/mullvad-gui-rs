@@ -49,7 +49,7 @@ service ManagementService {
   rpc SetEnableIpv6(google.protobuf.BoolValue) returns (google.protobuf.Empty) {}
   rpc SetQuantumResistantTunnel(QuantumResistantState) returns (google.protobuf.Empty) {}
   rpc SetEnableDaita(google.protobuf.BoolValue) returns (google.protobuf.Empty) {}
-  // This is exactly the same as SetEnableDaita.
+  rpc SetDaitaDirectOnly(google.protobuf.BoolValue) returns (google.protobuf.Empty) {}
   rpc SetDaitaSettings(DaitaSettings) returns (google.protobuf.Empty) {}
   rpc SetDnsOptions(DnsOptions) returns (google.protobuf.Empty) {}
   rpc SetRelayOverride(RelayOverride) returns (google.protobuf.Empty) {}
@@ -163,29 +163,14 @@ service ManagementService {
   // The great multihop migration of 2026
 
   // If the return value is SplitFilterMigration, a migration took place recently. After
-  // ClearMigrationMessage has been called, GetMigrationEvent will indefinitely return null.
+  // ClearMigrationMessage has been called, GetMigrationEvent will indefintely return null.
   // If the return value is null, there is nothing for the clients to do. The migration has either
   // not been run or was already completed.
   rpc GetMigrationEvent(google.protobuf.Empty) returns (SplitFilterMigration);
   // Call this function after *handling* a SplitFilterMigration as returned by GetMigrationEvent to
   // mark the migration as completed. This will cause GetMigrationEvent to return a null-value
-  // indefinitely.
+  // indefintely.
   rpc ClearMigrationMessage(google.protobuf.Empty) returns (google.protobuf.Empty);
-
-  // Custom VPN
-  rpc GetCustomVpnSettings(google.protobuf.Empty) returns (CustomVpnSettings) {}
-  rpc SetCustomVpnConfig(CustomVpnConfig) returns (CustomVpnConfigError) {}
-  rpc ClearCustomVpnSettings(google.protobuf.Empty) returns (CustomVpnConfigError) {}
-  // Parse a wg-quick config file and store it as the custom VPN config.
-  rpc ImportCustomVpnConfig(CustomVpnRawImport) returns (CustomVpnConfigError) {}
-  rpc GetCustomVpnStats(google.protobuf.Empty) returns (CustomVpnStats) {}
-}
-
-message CustomVpnStats {
-  // TODO: add per-peer stats
-  uint64 tx_bytes = 1;
-  uint64 rx_bytes = 2;
-  google.protobuf.Timestamp last_handshake_time = 3;
 }
 
 message LogLevel { LogLevelValue level = 1; }
@@ -290,8 +275,6 @@ message ErrorState {
     CUSTOM_TUNNEL_HOST_RESOLUTION_ERROR = 4;
     NETWORK_IPV4_UNAVAILABLE = 5;
     NETWORK_IPV6_UNAVAILABLE = 6;
-    NO_MATCHING_RELAY_ENTRY_UNAVAILABLE_IP_VERSION = 7;
-    NO_MATCHING_RELAY_IP_UNAVAILABLE_IP_VERSION = 8;
   }
 
   message FirewallPolicyError {
@@ -394,8 +377,7 @@ enum FeatureIndicator {
   SERVER_IP_OVERRIDE = 12;
   CUSTOM_MTU = 13;
   DAITA = 14;
-  MULTIHOP_AUTO = 15;
-  CUSTOM_VPN = 16;
+  DAITA_MULTIHOP = 15;
 }
 
 message ObfuscationInfo {
@@ -436,16 +418,19 @@ message GeoIpLocation {
   double latitude = 5;
   double longitude = 6;
   bool mullvad_exit_ip = 7;
-  // These fields is non-null when traffic is routed through an entry relay.
-  // City name of the entry relay. e.g. "Gothenburg".
+  optional string hostname = 8;
+  // Hostname of the entry relay. e.g. `se-got-wg-101`.
+  //
+  // This field is non-null when traffic is routed through an entry relay.
+  optional string entry_hostname = 10;
+  // City code of the entry relay. e.g. `got` for "Gothenburg".
+  //
+  // This field is non-null when traffic is routed through an entry relay.
   optional string entry_city = 11;
-  // Country name of the entry relay. e.g. "Sweden".
+  // Country code of the entry relay. e.g. `se` for "Sweden".
+  //
+  // This field is non-null when traffic is routed through an entry relay.
   optional string entry_country = 12;
-  // Country, city and hostname code of the entry relay. e.g. `se`, `got`, `se-got-wg-001`.
-  optional GeographicLocationConstraint entry_location = 13;
-  // These fields are non-null when tunnel state is connecting or connected.
-  // Country, city and hostname code of the entry relay. e.g. `se`, `got`, `se-got-wg-001`.
-  optional GeographicLocationConstraint location = 14;
 }
 
 message TunnelMetadata { string tunnel_interface = 1; }
@@ -465,11 +450,8 @@ message LocationConstraint {
 }
 
 message GeographicLocationConstraint {
-  // Country code e.g. `se` for "Sweden".
   string country = 1;
-  // City code e.g. `got` for "Gothenburg".
   optional string city = 2;
-  // Hostname of the relay. e.g. `se-got-wg-101`.
   optional string hostname = 3;
 }
 
@@ -547,13 +529,13 @@ message AccessMethod {
   message Direct {}
   message Bridges {}
   message EncryptedDnsProxy {}
-  message DomainFronting {}
+  // message DomainFronting {}
   oneof access_method {
     Direct direct = 1;
     Bridges bridges = 2;
     EncryptedDnsProxy encrypted_dns_proxy = 3;
     CustomProxy custom = 4;
-    DomainFronting domain_fronting = 5;
+    // DomainFronting domain_fronting = 5;
   }
 }
 
@@ -575,7 +557,7 @@ message ApiAccessMethodSettings {
   AccessMethodSetting mullvad_bridges = 2;
   AccessMethodSetting encrypted_dns_proxy = 3;
   repeated AccessMethodSetting custom = 4;
-  AccessMethodSetting domain_fronting = 5;
+  // AccessMethodSetting domain_fronting = 5;
 }
 
 message Settings {
@@ -618,21 +600,19 @@ message RelayOverride {
   optional string ipv6_addr_in = 3;
 }
 
-message Recents {
-  // Used for multihop: "Never", "when needed" and for the exit relays of "Always".
-  repeated ExitRecent exits = 1;
-  // Used for the entry relays of multihop: "Always".
-  repeated EntryRecent entries = 2;
+message Recents { repeated Recent recents = 1; }
+
+message MultihopRecent {
+  LocationConstraint entry = 1;
+  LocationConstraint exit = 2;
 }
 
-message EntryRecent {
-  oneof entry {
-    LocationConstraint location = 1;
-    google.protobuf.Empty automatic = 2;
+message Recent {
+  oneof type {
+    LocationConstraint singlehop = 1;
+    MultihopRecent multihop = 2;
   }
 }
-
-message ExitRecent { LocationConstraint location = 1; }
 
 message SplitTunnelSettings {
   bool enable_exclusions = 1;
@@ -666,16 +646,10 @@ enum IpVersion {
 message WireguardConstraints {
   optional IpVersion ip_version = 2;
   repeated string allowed_ips = 3;
-  Multihop multihop = 4;
+  bool use_multihop = 4;
   LocationConstraint entry_location = 5;
   repeated string entry_providers = 6;
   Ownership entry_ownership = 7;
-
-  enum Multihop {
-    Auto = 0;
-    Always = 1;
-    Never = 2;
-  }
 }
 
 message CustomRelaySettings {
@@ -700,39 +674,6 @@ message WireguardConfig {
   optional string ipv6_gateway = 4;
 }
 
-message CustomVpnConfig {
-  message TunnelConfig {
-    // Unset on read if the client lacks permission to read it.
-    // Unset on write: keep the existing key, or fail if none is set.
-    optional bytes private_key = 1;
-    // One or more tunnel interface IPs (no CIDR). Must be non-empty.
-    // Typically one IPv4 and/or one IPv6 address.
-    repeated string ips = 2;
-  }
-  message PeerConfig {
-    bytes public_key = 1;
-    // CIDR
-    repeated string allowed_ip = 2;
-    // ip:port
-    string endpoint = 3;
-  }
-
-  TunnelConfig tunnel = 1;
-  // Must be non-empty.
-  repeated PeerConfig peers = 2;
-  bool enabled = 3;
-  string name = 4;
-}
-
-message CustomVpnRawImport {
-  string name = 1;
-  string wireguard_config = 2;
-}
-
-message CustomVpnSettings { repeated CustomVpnConfig configs = 1; }
-
-message CustomVpnConfigError { string error = 1; }
-
 message QuantumResistantState {
   enum State {
     ON = 0;
@@ -741,7 +682,10 @@ message QuantumResistantState {
   State state = 1;
 }
 
-message DaitaSettings { bool enabled = 1; }
+message DaitaSettings {
+  bool enabled = 1;
+  bool direct_only = 2;
+}
 
 message TunnelOptions {
   optional uint32 mtu = 1;
@@ -866,7 +810,6 @@ message DaemonEvent {
     RemoveDeviceEvent remove_device = 6;
     AccessMethodSetting new_access_method = 7;
     LeakInfo leak_info = 8;
-    CustomVpnSettings custom_vpn_settings = 9;
   }
 }
 
@@ -1063,5 +1006,5 @@ message SplitFilterMigration {
     SevenB = 12;
   }
 
-  optional Scenario scenario = 1;
+  Scenario scenario = 1;
 }

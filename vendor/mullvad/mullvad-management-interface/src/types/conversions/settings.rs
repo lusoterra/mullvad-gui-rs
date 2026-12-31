@@ -1,6 +1,6 @@
 use crate::types::{FromProtobufTypeError, proto};
-use mullvad_types::{constraints::Constraint, settings::CURRENT_SETTINGS_VERSION};
-use talpid_error::ErrorExt;
+use mullvad_types::settings::CURRENT_SETTINGS_VERSION;
+use talpid_types::ErrorExt;
 
 impl From<&mullvad_types::settings::Settings> for proto::Settings {
     fn from(settings: &mullvad_types::settings::Settings) -> Self {
@@ -97,7 +97,7 @@ impl From<&mullvad_types::settings::TunnelOptions> for proto::TunnelOptions {
                     .expect("Failed to convert std::time::Duration to prost_types::Duration for tunnel_options.rotation_interval")
             }),
             quantum_resistant: Some(proto::QuantumResistantState::from(options.wireguard.quantum_resistant)),
-            daita: Some(proto::DaitaSettings::from(options.wireguard.daita)),
+            daita: Some(proto::DaitaSettings::from(options.wireguard.daita.clone())),
             enable_ipv6: options.generic.enable_ipv6,
             dns_options: Some(proto::DnsOptions::from(&options.dns_options)),
             userspace: options.wireguard.userspace,
@@ -175,7 +175,7 @@ impl TryFrom<proto::Settings> for mullvad_types::settings::Settings {
             api_access_methods: mullvad_types::access_method::Settings::try_from(
                 api_access_methods_settings,
             )?,
-            recents: Some(mullvad_types::settings::Recents::default()),
+            recents: Some(vec![]),
             update_default_location: settings.update_default_location,
             // HACK: The daemon should never read this random settings blob from a random client.
             // We should look into separating the serializable settings object that pass across
@@ -233,9 +233,12 @@ impl TryFrom<proto::TunnelOptions> for mullvad_types::settings::TunnelOptions {
                     .ok_or(FromProtobufTypeError::invalid_argument(
                         "missing quantum resistant state",
                     ))??,
-                daita: options.daita.map(|setting| setting.enabled).ok_or(
-                    FromProtobufTypeError::invalid_argument("missing daita settings"),
-                )?,
+                daita: options
+                    .daita
+                    .map(mullvad_types::wireguard::DaitaSettings::from)
+                    .ok_or(FromProtobufTypeError::invalid_argument(
+                        "missing daita settings",
+                    ))?,
                 userspace: options.userspace,
             },
             generic: net::GenericTunnelOptions {
@@ -304,28 +307,26 @@ impl TryFrom<proto::DnsOptions> for mullvad_types::settings::DnsOptions {
     }
 }
 
-impl From<mullvad_types::settings::Recents> for proto::Recents {
-    fn from(recents: mullvad_types::settings::Recents) -> Self {
+impl From<Vec<mullvad_types::settings::Recent>> for proto::Recents {
+    fn from(recents: Vec<mullvad_types::settings::Recent>) -> Self {
         proto::Recents {
-            exits: recents
-                .exits
-                .into_iter()
-                .map(|location| proto::ExitRecent {
-                    location: Some(location.into()),
-                })
-                .collect(),
-            entries: recents
-                .entries
-                .into_iter()
-                .map(|entry| proto::EntryRecent {
-                    entry: Some(match entry {
-                        Constraint::Any => proto::entry_recent::Entry::Automatic(()),
-                        Constraint::Only(location) => {
-                            proto::entry_recent::Entry::Location(location.into())
-                        }
-                    }),
-                })
-                .collect(),
+            recents: recents.into_iter().map(proto::Recent::from).collect(),
+        }
+    }
+}
+
+impl From<mullvad_types::settings::Recent> for proto::Recent {
+    fn from(recent: mullvad_types::settings::Recent) -> Self {
+        match recent {
+            mullvad_types::settings::Recent::Singlehop(location) => Self {
+                r#type: Some(proto::recent::Type::Singlehop(location.into())),
+            },
+            mullvad_types::settings::Recent::Multihop { entry, exit } => Self {
+                r#type: Some(proto::recent::Type::Multihop(proto::MultihopRecent {
+                    entry: Some(entry.into()),
+                    exit: Some(exit.into()),
+                })),
+            },
         }
     }
 }

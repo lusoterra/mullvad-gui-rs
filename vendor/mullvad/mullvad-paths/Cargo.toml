@@ -11,7 +11,7 @@ dirs = { version = "6.0.0" }
 log = { version = "0.4" }
 thiserror = { version = "2.0" }
 
-[target."cfg(windows)".dependencies]
+[target.'cfg(windows)'.dependencies]
 once_cell = { version = "1.16" }
 widestring = { version = "1.2" }
 
@@ -27,5 +27,4 @@ windows-sys = { version = "0.61", features = [
   "Win32_System_Threading",
   "Win32_UI_Shell",
 ] }
-
 

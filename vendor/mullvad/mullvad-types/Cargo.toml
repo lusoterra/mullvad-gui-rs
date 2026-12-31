@@ -14,13 +14,10 @@ intersection-derive = { path = "intersection-derive" }
 ipnetwork = { version = "0.21.1" }
 log = { version = "0.4" }
 mullvad-version = { path = "../mullvad-version", features = ["serde"] }
+regex = "1"
 serde = { version = "1.0.204", features = ["derive"] }
 talpid-types = { path = "../talpid-types" }
 thiserror = { version = "2.0" }
 uuid = { version = "1.4.1", features = ["serde", "v4"] }
 vec1 = { version = "1.12" }
-
-[features]
-custom-vpn = ["talpid-types/custom-vpn"]
-
 

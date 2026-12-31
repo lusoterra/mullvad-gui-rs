@@ -10,7 +10,6 @@ use std::{
 };
 use talpid_types::net::{
     TransportProtocol,
-    obfuscation::LwoVersion,
     proxy::{Shadowsocks, ShadowsocksCipher},
     wireguard::{self, PublicKey},
 };
@@ -445,9 +444,9 @@ pub struct WireguardRelayEndpointData {
     /// Parameters for connecting to the masque-proxy running on the relay.
     #[serde(default)]
     pub quic: Option<Quic>,
-    /// The highest supported LWO version, or `None` if the relay does not support LWO.
+    /// Whether the relay supports LWO
     #[serde(default)]
-    pub lwo: Option<LwoVersion>,
+    pub lwo: bool,
     /// Optional IP addresses used by Shadowsocks
     #[serde(default)]
     pub shadowsocks_extra_addr_in: HashSet<IpAddr>,
@@ -480,19 +479,14 @@ impl WireguardRelayEndpointData {
 
     pub fn set_lwo(self, enabled: bool) -> Self {
         Self {
-            lwo: enabled.then_some(LwoVersion::V2),
+            lwo: enabled,
             ..self
         }
     }
 
-    /// Set shadowsocks extra in-addresses.
-    ///
-    /// Note that shadowsocks is always available on the WireGuard endpoint of the relay using
-    /// its dedicated ports.
-    pub fn set_shadowsocks_extra_in_addrs(
-        self,
-        in_addrs: impl IntoIterator<Item = IpAddr>,
-    ) -> Self {
+    /// Add `in_addrs` to the existing shadowsocks extra in addressess.
+    pub fn add_shadowsocks_extra_in_addrs(self, in_addrs: impl Iterator<Item = IpAddr>) -> Self {
+        let in_addrs = self.shadowsocks_extra_in_addrs().copied().chain(in_addrs);
         Self {
             shadowsocks_extra_addr_in: HashSet::from_iter(in_addrs),
             ..self
