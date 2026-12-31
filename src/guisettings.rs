@@ -77,10 +77,38 @@ impl GuiSettings {
 
     pub fn load() -> Self {
         let path = Self::path();
-        match std::fs::read_to_string(&path) {
-            Ok(text) => serde_json::from_str(&text).unwrap_or_default(),
-            Err(_) => Self::default(),
+        if let Ok(text) = std::fs::read_to_string(&path) {
+            return serde_json::from_str(&text).unwrap_or_default();
         }
+        // Migration: pick up settings saved by the Electron GUI (or older
+        // installs) under alternate directory names, and copy them to the
+        // primary location so there is a single source of truth going
+        // forward. (Daemon-side data such as custom server lists and
+        // account history lives in the daemon's own settings and is shared
+        // between GUIs automatically.)
+        for alt in Self::alternate_paths() {
+            if alt == path {
+                continue;
+            }
+            if let Ok(text) = std::fs::read_to_string(&alt) {
+                let settings: Self = serde_json::from_str(&text).unwrap_or_default();
+                settings.save();
+                return settings;
+            }
+        }
+        Self::default()
+    }
+
+    fn alternate_paths() -> Vec<PathBuf> {
+        let base = std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+            .unwrap_or_else(|| PathBuf::from(".config"));
+        ["mullvad-vpn", "MullvadVPN", "mullvad"]
+            .iter()
+            .map(|d| base.join(d).join("gui_settings.json"))
+            .collect()
     }
 
     pub fn save(&self) {
