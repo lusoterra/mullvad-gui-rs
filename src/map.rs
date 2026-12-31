@@ -7,14 +7,42 @@
 //! list on top, at their true coordinates, using the same equirectangular
 //! projection the rasterizer uses - so dots land exactly on their cities.
 
-use gpui::{Bounds, Canvas, PathBuilder, Pixels, Point, Styled, canvas, point, px, rgb};
+use gpui::{
+    Bounds, Canvas, PathBuilder, Pixels, Point, Styled, WeakEntity, canvas, point, px, rgb,
+};
+
+use crate::app::MullvadApp;
 
 use crate::theme;
 
-fn project(lat: f64, lon: f64, bounds: Bounds<Pixels>) -> Point<Pixels> {
-    let x = bounds.left() + ((lon + 180.0) / 360.0) as f32 * bounds.size.width;
-    let y = bounds.top() + ((90.0 - lat) / 180.0) as f32 * bounds.size.height;
-    point(x, y)
+fn wrap_lon_diff(d: f64) -> f64 {
+    let mut d = d % 360.0;
+    if d > 180.0 {
+        d -= 360.0;
+    } else if d < -180.0 {
+        d += 360.0;
+    }
+    d
+}
+
+/// Project a geographic coordinate through the camera (center + zoom).
+/// Zoom 1.0 shows the whole world width across the bounds.
+fn project(
+    lat: f64,
+    lon: f64,
+    bounds: Bounds<Pixels>,
+    center_lat: f64,
+    center_lon: f64,
+    zoom: f64,
+) -> Point<Pixels> {
+    let scale_x = bounds.size.width / 360.0 * zoom as f32;
+    let scale_y = bounds.size.height / 180.0 * zoom as f32;
+    let cx = bounds.left() + bounds.size.width / 2.0;
+    let cy = bounds.top() + bounds.size.height / 2.0;
+    point(
+        cx + (wrap_lon_diff(lon - center_lon) as f32) * scale_x,
+        cy - ((lat - center_lat) as f32) * scale_y,
+    )
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -55,12 +83,37 @@ fn circle_path(builder: &mut PathBuilder, center: Point<Pixels>, r: Pixels) {
 
 /// Transparent canvas overlay drawing city markers on top of the rasterized
 /// landmass image. `pulse` is a 0..1 phase for the selected/current rings.
-pub fn marker_overlay(markers: Vec<CityMarker>, pulse: f32) -> Canvas<Vec<CityMarker>> {
+pub fn marker_overlay(
+    markers: Vec<CityMarker>,
+    pulse: f32,
+    center_lat: f64,
+    center_lon: f64,
+    zoom: f64,
+    bounds_out: Option<WeakEntity<MullvadApp>>,
+) -> Canvas<(Vec<CityMarker>, f64, f64, f64)> {
     canvas(
-        move |_bounds, _window, _cx| markers.clone(),
-        move |bounds, markers: Vec<CityMarker>, window, _cx| {
+        move |bounds, _window, cx| {
+            if let Some(weak) = &bounds_out {
+                let _ = weak.update(cx, |this, _| {
+                    this.map_bounds = Some(bounds);
+                });
+            }
+            (markers.clone(), center_lat, center_lon, zoom)
+        },
+        move |bounds,
+              (markers, center_lat, center_lon, zoom): (Vec<CityMarker>, f64, f64, f64),
+              window,
+              _cx| {
             for marker in &markers {
-                let center = project(marker.lat, marker.lon, bounds);
+                let center = project(marker.lat, marker.lon, bounds, center_lat, center_lon, zoom);
+                // Cull markers well outside the visible area.
+                if center.x < bounds.left() - px(40.)
+                    || center.x > bounds.right() + px(40.)
+                    || center.y < bounds.top() - px(40.)
+                    || center.y > bounds.bottom() + px(40.)
+                {
+                    continue;
+                }
                 match marker.kind {
                     MarkerKind::City => {
                         let mut b = PathBuilder::fill();
@@ -128,14 +181,17 @@ mod tests {
     fn project_known_cities() {
         let bounds = Bounds::new(point(px(0.), px(0.)), size(px(360.), px(180.)));
         // Gothenburg (57.7, 12.0): x = (192/360)*360 = 192, y = (32.3/180)*180 = 32.3
-        let p = project(57.7089, 11.9746, bounds);
+        let p = project(57.7089, 11.9746, bounds, 0.0, 0.0, 1.0);
         assert!((f32::from(p.x) - 192.0).abs() < 0.5);
         assert!((f32::from(p.y) - 32.3).abs() < 0.5);
         // Sydney (-33.9, 151.2)
-        let p = project(-33.8688, 151.2093, bounds);
+        let p = project(-33.8688, 151.2093, bounds, 0.0, 0.0, 1.0);
         assert!((f32::from(p.x) - 331.2).abs() < 0.5);
         assert!((f32::from(p.y) - 123.9).abs() < 0.5);
-        // Corners stay inside the box.
+        // Zoomed in 4x on Gothenburg, Gothenburg is at the center.
+        let p = project(57.7089, 11.9746, bounds, 57.7089, 11.9746, 4.0);
+        assert!((f32::from(p.x) - 180.0).abs() < 0.5);
+        assert!((f32::from(p.y) - 90.0).abs() < 0.5);
         let _ = Pixels::default();
     }
 }

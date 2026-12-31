@@ -5,8 +5,9 @@ use std::collections::HashSet;
 use std::time::Instant;
 
 use gpui::{
-    AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement,
-    ScrollHandle, Styled, Window, div, rgb,
+    Animation, AnimationExt, AppContext, Bounds, Context, Entity, InteractiveElement, IntoElement,
+    MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Point, ScrollDelta, ScrollEvent,
+    ScrollHandle, Styled, Window, div, ease_in_out, px, rgb,
 };
 use mullvad_management_interface::client::DaemonEvent;
 use mullvad_types::access_method::AccessMethodSetting;
@@ -15,8 +16,7 @@ use mullvad_types::constraints::Constraint;
 use mullvad_types::device::{Device, DeviceState};
 use mullvad_types::features::FeatureIndicators;
 use mullvad_types::relay_constraints::{
-    GeographicLocationConstraint, LocationConstraint, Ownership, RelayConstraints,
-    RelaySettings,
+    GeographicLocationConstraint, LocationConstraint, Ownership, RelayConstraints, RelaySettings,
 };
 use mullvad_types::relay_list::RelayList;
 use mullvad_types::settings::Settings;
@@ -243,6 +243,31 @@ pub struct MullvadApp {
     pub tray_frame: u8,
     pub quitting: bool,
     pub window_visible: bool,
+
+    // Map camera (main screen). Zoom 1.0 = whole world width.
+    pub map_center_lat: f64,
+    pub map_center_lon: f64,
+    pub map_zoom: f64,
+    pub map_anim: Option<MapAnim>,
+    pub map_drag: Option<(Point<Pixels>, f64, f64)>,
+    pub map_bounds: Option<Bounds<Pixels>>,
+    pub features_expanded: bool,
+
+    // Screen slide transitions.
+    pub nav_serial: u64,
+    pub nav_back: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct MapAnim {
+    from_lat: f64,
+    from_lon: f64,
+    from_zoom: f64,
+    to_lat: f64,
+    to_lon: f64,
+    to_zoom: f64,
+    start: Instant,
+    duration_ms: u64,
 }
 
 impl MullvadApp {
@@ -324,6 +349,15 @@ impl MullvadApp {
             tray_frame: 0,
             quitting: false,
             window_visible: true,
+            map_center_lat: 0.0,
+            map_center_lon: 0.0,
+            map_zoom: 1.0,
+            map_anim: None,
+            map_drag: None,
+            map_bounds: None,
+            features_expanded: false,
+            nav_serial: 0,
+            nav_back: false,
         };
         this
     }
@@ -341,6 +375,8 @@ impl MullvadApp {
     }
 
     pub fn navigate(&mut self, target: Screen, cx: &mut Context<Self>) {
+        self.nav_serial += 1;
+        self.nav_back = false;
         if target != self.screen {
             self.history.push(self.screen.clone());
             self.screen = target;
@@ -352,6 +388,8 @@ impl MullvadApp {
     }
 
     pub fn replace_screen(&mut self, target: Screen, cx: &mut Context<Self>) {
+        self.nav_serial += 1;
+        self.nav_back = false;
         self.screen = target;
         self.history.clear();
         self.scroll = ScrollHandle::default();
@@ -360,6 +398,8 @@ impl MullvadApp {
     }
 
     pub fn go_back(&mut self, cx: &mut Context<Self>) {
+        self.nav_serial += 1;
+        self.nav_back = true;
         let target = self.history.pop().unwrap_or_else(|| self.screen.parent());
         self.screen = target;
         self.scroll = ScrollHandle::default();
@@ -603,6 +643,129 @@ impl MullvadApp {
     }
 
     // ---------- Connection actions ----------
+
+    // ---------- Map camera ----------
+
+    pub fn effective_camera(&self) -> (f64, f64, f64) {
+        if let Some(a) = &self.map_anim {
+            let elapsed = a.start.elapsed().as_millis() as f64;
+            let t = (elapsed / a.duration_ms as f64).clamp(0.0, 1.0);
+            let e = ease_in_out(t as f32) as f64;
+            let lat = a.from_lat + (a.to_lat - a.from_lat) * e;
+            let lon = a.from_lon + (a.to_lon - a.from_lon) * e;
+            let zoom = (a.from_zoom.ln() + (a.to_zoom.ln() - a.from_zoom.ln()) * e).exp();
+            (lat, lon, zoom)
+        } else {
+            (self.map_center_lat, self.map_center_lon, self.map_zoom)
+        }
+    }
+
+    pub fn map_go_to(&mut self, lat: f64, lon: f64, zoom: f64, cx: &mut Context<Self>) {
+        let (from_lat, from_lon, from_zoom) = self.effective_camera();
+        if cx.reduce_motion() {
+            self.map_center_lat = lat;
+            self.map_center_lon = lon;
+            self.map_zoom = zoom;
+            self.map_anim = None;
+            cx.notify();
+            return;
+        }
+        // Shortest-path longitude interpolation.
+        let mut to_lon = lon;
+        while to_lon - from_lon > 180.0 {
+            to_lon -= 360.0;
+        }
+        while to_lon - from_lon < -180.0 {
+            to_lon += 360.0;
+        }
+        let dist = ((lat - from_lat).powi(2) + (to_lon - from_lon).powi(2)).sqrt();
+        let duration_ms = (900.0 + dist * 7.0).clamp(900.0, 2500.0) as u64;
+        self.map_anim = Some(MapAnim {
+            from_lat,
+            from_lon,
+            from_zoom,
+            to_lat: lat,
+            to_lon,
+            to_zoom: zoom,
+            start: Instant::now(),
+            duration_ms,
+        });
+        cx.notify();
+    }
+
+    pub fn settle_map_animation(&mut self) {
+        if let Some(a) = &self.map_anim
+            && a.start.elapsed().as_millis() as u64 >= a.duration_ms
+        {
+            let mut lon = a.to_lon % 360.0;
+            if lon > 180.0 {
+                lon -= 360.0;
+            } else if lon < -180.0 {
+                lon += 360.0;
+            }
+            self.map_center_lat = a.to_lat;
+            self.map_center_lon = lon;
+            self.map_zoom = a.to_zoom;
+            self.map_anim = None;
+        }
+    }
+
+    pub fn on_map_wheel(&mut self, ev: &ScrollEvent, cx: &mut Context<Self>) {
+        self.map_anim = None;
+        let dy: f32 = match ev.delta {
+            ScrollDelta::Lines(p) => p.y,
+            ScrollDelta::Pixels(p) => f32::from(p.y) / 16.0,
+        };
+        if dy == 0.0 {
+            return;
+        }
+        let factor = (1.0 - dy as f64 * 0.08).clamp(0.5, 2.0);
+        let (clat, clon, cz) = self.effective_camera();
+        let new_zoom = (cz * factor).clamp(1.0, 14.0);
+        // Zoom toward the cursor when we know the map bounds.
+        if let Some(b) = self.map_bounds {
+            let scale_x_old = b.size.width / 360.0 * cz as f32;
+            let scale_y_old = b.size.height / 180.0 * cz as f32;
+            let cx0 = b.left() + b.size.width / 2.0;
+            let cy0 = b.top() + b.size.height / 2.0;
+            let dlon = f32::from(ev.position.x - cx0) / f32::from(scale_x_old);
+            let dlat = -f32::from(ev.position.y - cy0) / f32::from(scale_y_old);
+            let scale_x_new = b.size.width / 360.0 * new_zoom as f32;
+            let scale_y_new = b.size.height / 180.0 * new_zoom as f32;
+            let nlon = clon as f32 + dlon - f32::from(ev.position.x - cx0) / f32::from(scale_x_new);
+            let nlat = clat as f32 + dlat + f32::from(ev.position.y - cy0) / f32::from(scale_y_new);
+            self.map_center_lon = nlon as f64;
+            self.map_center_lat = (nlat as f64).clamp(-80.0, 80.0);
+        } else {
+            self.map_center_lat = clat;
+            self.map_center_lon = clon;
+        }
+        self.map_zoom = new_zoom;
+        cx.notify();
+    }
+
+    pub fn on_map_drag_start(&mut self, ev: &MouseDownEvent, cx: &mut Context<Self>) {
+        self.map_anim = None;
+        let (lat, lon, _) = self.effective_camera();
+        self.map_drag = Some((ev.position, lat, lon));
+        cx.notify();
+    }
+
+    pub fn on_map_drag_move(&mut self, ev: &MouseMoveEvent, cx: &mut Context<Self>) {
+        let Some((start, start_lat, start_lon)) = self.map_drag else {
+            return;
+        };
+        let Some(b) = self.map_bounds else { return };
+        let scale_x = b.size.width / 360.0 * self.map_zoom as f32;
+        let scale_y = b.size.height / 180.0 * self.map_zoom as f32;
+        if scale_x == px(0.) || scale_y == px(0.) {
+            return;
+        }
+        self.map_center_lon = start_lon - f32::from((ev.position.x - start.x) / scale_x) as f64;
+        self.map_center_lat =
+            (start_lat + f32::from((ev.position.y - start.y) / scale_y) as f64).clamp(-80.0, 80.0);
+        cx.notify();
+    }
 
     pub fn connect(&mut self, cx: &mut Context<Self>) {
         self.busy = true;
@@ -933,14 +1096,24 @@ impl MullvadApp {
                                 })
                                 .unwrap_or_else(|| self.selected_location_label());
                             self.system_notify("Connected to Mullvad", &loc, cx);
+                            if let Some(gloc) = location {
+                                let (lat, lon) = (gloc.latitude, gloc.longitude);
+                                self.map_go_to(lat, lon, 5.0, cx);
+                            }
                         }
                     }
                     TunnelState::Connecting {
-                        feature_indicators, ..
+                        feature_indicators,
+                        location,
+                        ..
                     } => {
                         self.feature_indicators = Some(feature_indicators.clone());
                         if !was_connecting {
                             self.system_notify("Connecting to Mullvad", "", cx);
+                            if let Some(gloc) = location {
+                                let (lat, lon) = (gloc.latitude, gloc.longitude);
+                                self.map_go_to(lat, lon, 4.0, cx);
+                            }
                         }
                     }
                     TunnelState::Disconnected { locked_down, .. } => {
@@ -954,9 +1127,13 @@ impl MullvadApp {
                             } else {
                                 self.system_notify("Disconnected from Mullvad", "", cx);
                             }
+                            self.map_go_to(0.0, 0.0, 1.0, cx);
                         }
                     }
                     TunnelState::Error(err) => {
+                        if prev_connected || was_connecting {
+                            self.map_go_to(0.0, 0.0, 1.0, cx);
+                        }
                         self.set_banner(format!("Connection error: {err:?}"), "error");
                         self.system_notify("Mullvad connection error", &format!("{err:?}"), cx);
                     }
@@ -1046,7 +1223,27 @@ impl MullvadApp {
 }
 
 impl gpui::Render for MullvadApp {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.settle_map_animation();
+        if self.map_anim.is_some() {
+            window.request_animation_frame();
+        }
+        let nav_back = self.nav_back;
+        let screen_el = div()
+            .size_full()
+            .with_animation(
+                ("screen", self.nav_serial),
+                Animation::new(std::time::Duration::from_millis(220)).with_easing(ease_in_out),
+                move |el, delta| {
+                    let off = if nav_back {
+                        (delta - 1.0) * 28.0
+                    } else {
+                        (1.0 - delta) * 28.0
+                    };
+                    el.top(px(off)).opacity(delta)
+                },
+            )
+            .child(self.render_screen(cx));
         div()
             .size_full()
             .bg(rgb(DARK_BLUE))
@@ -1055,6 +1252,6 @@ impl gpui::Render for MullvadApp {
             .on_action(cx.listener(|this, _: &crate::QuitApp, _, cx| {
                 this.quit(cx);
             }))
-            .child(self.render_screen(cx))
+            .child(screen_el)
     }
 }

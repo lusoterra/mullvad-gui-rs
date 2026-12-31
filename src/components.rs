@@ -3,9 +3,8 @@
 //! app entity.
 
 use gpui::{
-    AnyElement, App, Context, Div, FontWeight, InteractiveElement,
-    IntoElement, MouseButton, ParentElement, Pixels, Styled, Window, div, px, rgb,
-    svg,
+    AnyElement, App, Context, Div, FontWeight, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, Pixels, Styled, Window, div, px, rgb, svg,
 };
 
 use crate::app::{MullvadApp, Screen};
@@ -255,9 +254,12 @@ pub fn nav_card_row(
                 })
                 .child(icon("icon-chevron-right", px(18.)).text_color(text_secondary())),
         )
-        .on_mouse_up(MouseButton::Left, cx.listener(move |this, _, _, cx| {
-            this.navigate(target.clone(), cx);
-        }))
+        .on_mouse_up(
+            MouseButton::Left,
+            cx.listener(move |this, _, _, cx| {
+                this.navigate(target.clone(), cx);
+            }),
+        )
         .into_any_element()
 }
 
@@ -328,6 +330,36 @@ pub fn radio_row(
         });
     let _ = id;
     setting_row(row_label(title, subtitle), dot, Some(on_click), cx)
+}
+
+/// Small rounded label pill, used for active feature indicators on the
+/// main screen (matching the official client's connection panel).
+pub fn pill(
+    cx: &mut Context<MullvadApp>,
+    id: &str,
+    label: &str,
+    on_click: Option<Handler>,
+) -> AnyElement {
+    let mut el = div()
+        .id(id.to_string())
+        .px(px(10.))
+        .py(px(3.))
+        .rounded_full()
+        .border_1()
+        .border_color(a(WHITE, 0.35))
+        .bg(a(WHITE, 0.05))
+        .text_size(px(12.))
+        .text_color(rgb(WHITE));
+    if let Some(h) = on_click {
+        el = el
+            .cursor_pointer()
+            .hover(|s| s.bg(a(WHITE, 0.12)))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(move |this, _, w, cx| h(this, w, cx)),
+            );
+    }
+    el.child(label.to_string()).into_any_element()
 }
 
 pub fn info_banner(text: &str, kind: &str) -> Div {

@@ -6,14 +6,14 @@ use std::net::{IpAddr, SocketAddr};
 use std::str::FromStr;
 
 use gpui::{
-    AnyElement, Context, Div, Hsla, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Styled, div, img, linear_color_stop, linear_gradient, px, rgb,
+    AnyElement, Context, Div, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    Styled, div, img, linear_color_stop, linear_gradient, px, rgb,
 };
 use mullvad_types::access_method::{AccessMethod, AccessMethodSetting};
 use mullvad_types::constraints::Constraint;
 use mullvad_types::relay_constraints::{
-    LocationConstraint, LwoSettings, RelaySettings,
-    SelectedObfuscation, ShadowsocksSettings, Udp2TcpObfuscationSettings, WireguardPortSettings,
+    LocationConstraint, LwoSettings, RelaySettings, SelectedObfuscation, ShadowsocksSettings,
+    Udp2TcpObfuscationSettings, WireguardPortSettings,
 };
 use mullvad_types::settings::{DnsOptions, DnsState, SettingsKey, SettingsKeyList};
 use mullvad_types::wireguard::{DaitaSettings, QuantumResistantState};
@@ -995,7 +995,7 @@ impl MullvadApp {
         self.scaffold(cx, "Multihop", children)
     }
 
-        pub fn daita_settings_view(&mut self, cx: &mut Context<Self>) -> Div {
+    pub fn daita_settings_view(&mut self, cx: &mut Context<Self>) -> Div {
         let s = self.settings_or_default();
         let daita: DaitaSettings = s.tunnel_options.wireguard.daita.clone();
         let multihop_on = normal(&s.relay_settings)
@@ -1130,8 +1130,7 @@ impl MullvadApp {
                             .wireguard
                             .daita
                             .clone();
-                        next.use_multihop_if_necessary =
-                            !next.use_multihop_if_necessary;
+                        next.use_multihop_if_necessary = !next.use_multihop_if_necessary;
                         this.send(DaemonCmd::SetDaita(next.clone()));
                         if let Some(st) = &mut this.settings {
                             st.tunnel_options.wireguard.daita = next;
@@ -1151,7 +1150,7 @@ impl MullvadApp {
         self.scaffold(cx, "DAITA", children)
     }
 
-        pub fn kill_switch_view(&mut self, cx: &mut Context<Self>) -> Div {
+    pub fn kill_switch_view(&mut self, cx: &mut Context<Self>) -> Div {
         let children = vec![
             (body_text(
                 "The kill switch is always active while Mullvad is connected: if the tunnel \
@@ -1535,9 +1534,9 @@ impl MullvadApp {
                                     cx.spawn(async move |this, cx| {
                                         let result = cx
                                             .background_executor()
-                                            .spawn(async move {
-                                                crate::linux::launch_excluded(&app)
-                                            })
+                                            .spawn(
+                                                async move { crate::linux::launch_excluded(&app) },
+                                            )
                                             .await;
                                         let _ = this.update(cx, |this, cx| {
                                             match result {
@@ -1570,12 +1569,14 @@ impl MullvadApp {
                 handler(|_this, _, cx| {
                     let me = cx.entity().clone();
                     cx.spawn(async move |_this, cx| {
-                        let rx = cx.update(|app| app.prompt_for_paths(gpui::PathPromptOptions {
-                            files: true,
-                            directories: false,
-                            multiple: false,
-                            prompt: Some("Select application".into()),
-                        }));
+                        let rx = cx.update(|app| {
+                            app.prompt_for_paths(gpui::PathPromptOptions {
+                                files: true,
+                                directories: false,
+                                multiple: false,
+                                prompt: Some("Select application".into()),
+                            })
+                        });
                         if let Ok(Ok(Some(paths))) = rx.await {
                             let _ = me.update(cx, |this, cx| {
                                 for path in paths {
@@ -2089,7 +2090,7 @@ impl MullvadApp {
                 local_port: port,
             })),
             2 => {
-let default_cipher = self
+                let default_cipher = self
                     .shadowsocks_ciphers
                     .first()
                     .cloned()
@@ -2571,12 +2572,14 @@ let default_cipher = self
                 handler(|_this, _, cx| {
                     let me = cx.entity().clone();
                     cx.spawn(async move |_this, cx| {
-                        let rx = cx.update(|app| app.prompt_for_paths(gpui::PathPromptOptions {
-                            files: true,
-                            directories: false,
-                            multiple: false,
-                            prompt: Some("Select settings JSON".into()),
-                        }));
+                        let rx = cx.update(|app| {
+                            app.prompt_for_paths(gpui::PathPromptOptions {
+                                files: true,
+                                directories: false,
+                                multiple: false,
+                                prompt: Some("Select settings JSON".into()),
+                            })
+                        });
                         if let Ok(Ok(Some(paths))) = rx.await {
                             for path in paths {
                                 match std::fs::read_to_string(&path) {

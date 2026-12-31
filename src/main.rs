@@ -73,9 +73,8 @@ fn main() {
             let gui_clone = gui.clone();
             let cmd_tx_clone = cmd_tx.clone();
             let tray_tx_clone = tray_state_tx.clone();
-            let view_slot: Arc<
-                Mutex<Option<WeakEntity<app::MullvadApp>>>,
-            > = Arc::new(Mutex::new(None));
+            let view_slot: Arc<Mutex<Option<WeakEntity<app::MullvadApp>>>> =
+                Arc::new(Mutex::new(None));
             let view_slot_clone = view_slot.clone();
             let bounds = Bounds::centered(None, size(px(theme::WINDOW_W), px(theme::WINDOW_H)), cx);
             let opening = cx.open_window(
@@ -192,37 +191,35 @@ fn main() {
                         _cx.background_executor()
                             .timer(Duration::from_millis(120))
                             .await;
-                        let alive = weak_tick
-                            .update(_cx, |this, cx| {
-                                let animate_map = this.gui.animate_map;
-                                let connecting = this
-                                    .tunnel_state
-                                    .as_ref()
-                                    .is_some_and(|s| {
-                                matches!(s, mullvad_types::states::TunnelState::Connecting { .. })
-                            });
-                                if connecting {
-                                    this.tray_frame = (this.tray_frame + 1).min(9);
-                                    this.push_tray_state();
-                                }
-                                if animate_map
-                                    && this.screen == app::Screen::Main
-                                    && this
-                                        .tunnel_state
-                                        .as_ref()
-                                        .is_some_and(|s| {
-                                    s.is_connected()
-                                        || matches!(
+                        let alive =
+                            weak_tick
+                                .update(_cx, |this, cx| {
+                                    let animate_map = this.gui.animate_map;
+                                    let connecting = this.tunnel_state.as_ref().is_some_and(|s| {
+                                        matches!(
                                             s,
                                             mullvad_types::states::TunnelState::Connecting { .. }
                                         )
+                                    });
+                                    if connecting {
+                                        this.tray_frame = (this.tray_frame + 1).min(9);
+                                        this.push_tray_state();
+                                    }
+                                    if animate_map
+                                        && this.screen == app::Screen::Main
+                                        && this.tunnel_state.as_ref().is_some_and(|s| {
+                                            s.is_connected()
+                                                || matches!(
+                                            s,
+                                            mullvad_types::states::TunnelState::Connecting { .. }
+                                        )
+                                        })
+                                        && this.window_visible
+                                    {
+                                        cx.notify();
+                                    }
                                 })
-                                    && this.window_visible
-                                {
-                                    cx.notify();
-                                }
-                            })
-                            .is_ok();
+                                .is_ok();
                         if !alive {
                             break;
                         }

@@ -335,4 +335,3 @@ pub fn spawn_tray() -> (
         .expect("spawn tray thread");
     (state_tx, action_rx)
 }
-
