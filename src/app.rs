@@ -1864,7 +1864,8 @@ impl gpui::Render for MullvadApp {
             let serial = self.nav_serial;
             let new_el = div()
                 .absolute()
-                .inset_0()
+                .w(px(win_w))
+                .h(px(win_h))
                 .with_animation(
                     ("nav-new", serial),
                     Animation::new(nav_dur).with_easing(ease_in_out),
@@ -1876,7 +1877,8 @@ impl gpui::Render for MullvadApp {
                 .child(self.render_screen_for(current, cx));
             let old_el = div()
                 .absolute()
-                .inset_0()
+                .w(px(win_w))
+                .h(px(win_h))
                 .with_animation(
                     ("nav-old", serial),
                     Animation::new(nav_dur).with_easing(ease_in_out),

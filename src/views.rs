@@ -949,6 +949,75 @@ impl MullvadApp {
                     )
                     .into_any_element(),
             );
+        panel_children.push(div().h(px(8.)).into_any_element());
+        panel_children.push(
+            div()
+                .flex()
+                .flex_row()
+                .gap(px(8.))
+                .child(div().flex_1().child(button_sm(
+                    cx,
+                    "switch-location-btn",
+                    &self.tr("Switch location"),
+                    BtnKind::Primary,
+                    true,
+                    handler(|this, _, cx| {
+                        this.picking_entry = false;
+                        this.navigate(Screen::SelectLocation, cx);
+                    }),
+                )))
+                .child(
+                    div()
+                        .id("reconnect-btn")
+                        .w(px(38.))
+                        .h(px(38.))
+                        .rounded(px(4.))
+                        .bg(rgb(BLUE_80))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .hover(|s| s.bg(rgb(BLUE_60)))
+                        .child(icon("icon-reconnect", px(22.)).text_color(rgb(WHITE)))
+                        .on_mouse_up(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, cx| {
+                                this.reconnect(cx);
+                            }),
+                        ),
+                )
+                .into_any_element(),
+        );
+        if connected || connecting {
+            panel_children.push(
+                button_sm(
+                    cx,
+                    "disconnect-btn",
+                    &self.tr("Disconnect"),
+                    BtnKind::Danger,
+                    true,
+                    handler(|this, _, cx| this.disconnect(cx)),
+                )
+                .into_any_element(),
+            );
+        } else {
+            panel_children.push(
+                button_sm(
+                    cx,
+                    "connect-btn",
+                    if self.busy {
+                        "Connecting…"
+                    } else {
+                        "Connect"
+                    },
+                    BtnKind::Green,
+                    true,
+                    handler(|this, _, cx| this.connect(cx)),
+                )
+                .into_any_element(),
+            );
+        }
+
         } else {
         panel_children.push(
             div()
