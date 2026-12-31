@@ -248,7 +248,7 @@ pub fn placement_for_point(cx: &App, x: i32, y: i32) -> (PanelEdge, f32, f32, f3
     let margin_right = (dw - local_x - win_w / 2.0).clamp(0.0, (dw - win_w).max(0.0));
     let margin_top_along = (local_y - win_h / 2.0).clamp(0.0, (dh - win_h).max(0.0));
     debug_log(format!(
-        "tray placement point=({x},{y}) scale={scale} display={dw}x{dh}@{},{:?} local=({local_x:.0},{local_y:.0}) edge={edge:?} thickness={thickness:.0} margin_right={margin_right:.0} margin_top_along={margin_top_along:.0}",
+        "tray placement point=({x},{y}) scale={scale} display={dw}x{dh}@{},{:?} local=({local_x:.0},{local_y:.0}) edge={edge:?} panel_est={thickness:.0} along margins: right={margin_right:.0} top={margin_top_along:.0} (flush via exclusive zone 0)",
         f32::from(b.left()),
         f32::from(b.top())
     ));
@@ -491,15 +491,21 @@ fn open_main_window(cx: &mut App) {
                     Some((PanelEdge::Right, _, _, _)) => Anchor::RIGHT | Anchor::TOP,
                     _ => Anchor::BOTTOM | Anchor::RIGHT,
                 },
-                exclusive_zone: None,
-                // Flush against the panel edge: the perpendicular margin
-                // is exactly the estimated panel thickness (zero clearance).
+                // Exclusive zone 0 asks the compositor to place us
+                // adjacent to every surface that reserves space (the
+                // panel): KWin anchors us at the panel's reserved edge
+                // exactly, for any panel thickness or floating style.
+                // The perpendicular margin must therefore be ZERO -
+                // adding the estimated thickness on top double-counts
+                // the panel and leaves a gap (seen in the placement
+                // diagnostics on Plasma 6).
+                exclusive_zone: Some(px(0.)),
                 margin: Some(match placement {
-                    Some((PanelEdge::Bottom, t, right, _)) => (px(0.), px(right), px(t), px(0.)),
-                    Some((PanelEdge::Top, t, right, _)) => (px(t), px(right), px(0.), px(0.)),
-                    Some((PanelEdge::Left, t, _, along)) => (px(along), px(0.), px(0.), px(t)),
-                    Some((PanelEdge::Right, t, _, along)) => (px(along), px(t), px(0.), px(0.)),
-                    None => (px(0.), px(8.), px(36.), px(0.)),
+                    Some((PanelEdge::Bottom, _, right, _)) => (px(0.), px(right), px(0.), px(0.)),
+                    Some((PanelEdge::Top, _, right, _)) => (px(0.), px(right), px(0.), px(0.)),
+                    Some((PanelEdge::Left, _, _, along)) => (px(along), px(0.), px(0.), px(0.)),
+                    Some((PanelEdge::Right, _, _, along)) => (px(along), px(0.), px(0.), px(0.)),
+                    None => (px(0.), px(8.), px(0.), px(0.)),
                 }),
                 keyboard_interactivity: KeyboardInteractivity::OnDemand,
                 ..Default::default()
