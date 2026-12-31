@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Mullvad VPN
+GenericName=VPN Client
+Comment=Native Linux GUI for the Mullvad VPN daemon (GPUI, no Electron)
+Exec=mullvad-gui-rs
+Icon=mullvad-gui-rs
+Terminal=false
+Categories=Network;Internet;
+Keywords=vpn;wireguard;mullvad;privacy;security;
+StartupWMClass=mullvad-gui-rs
+SingleMainWindow=true
