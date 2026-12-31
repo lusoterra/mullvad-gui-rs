@@ -213,6 +213,54 @@ pub fn row_label(title: &str, subtitle: Option<String>) -> Div {
     col
 }
 
+/// Settings-hub style navigation row: a rounded blue card, used by the
+/// current Electron settings hub.
+pub fn nav_card_row(
+    cx: &mut Context<MullvadApp>,
+    id: &str,
+    title: &str,
+    right_text: Option<String>,
+    target: Screen,
+) -> AnyElement {
+    div()
+        .id(id.to_string())
+        .w_full()
+        .rounded(px(8.))
+        .bg(rgb(BLUE_20))
+        .hover(|s| s.bg(rgb(BLUE_40)))
+        .px(px(16.))
+        .py(px(15.))
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .cursor_pointer()
+        .child(
+            div()
+                .text_size(px(15.))
+                .text_color(rgb(WHITE))
+                .child(title.to_string()),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .child(match right_text {
+                    Some(t) => div()
+                        .text_size(px(14.))
+                        .text_color(text_secondary())
+                        .child(t),
+                    None => div(),
+                })
+                .child(icon("icon-chevron-right", px(18.)).text_color(text_secondary())),
+        )
+        .on_mouse_up(MouseButton::Left, cx.listener(move |this, _, _, cx| {
+            this.navigate(target.clone(), cx);
+        }))
+        .into_any_element()
+}
+
 pub fn nav_row(
     cx: &mut Context<MullvadApp>,
     id: &str,

@@ -60,93 +60,99 @@ impl MullvadApp {
 
     pub fn settings_hub_view(&mut self, cx: &mut Context<Self>) -> Div {
         let s = self.settings_or_default();
-        let mut children: Vec<AnyElement> = vec![
-            (nav_row(
-                cx,
-                "s-daita",
-                "DAITA",
-                None,
-                Some(if s.tunnel_options.wireguard.daita.enabled {
-                    "On".into()
-                } else {
-                    "Off".into()
-                }),
-                Screen::DaitaSettings,
-            ))
-            .into_any_element(),
-            (divider()).into_any_element(),
-            (nav_row(
-                cx,
-                "s-multihop",
-                "Multihop",
-                None,
-                Some(self.nav_label_for_multihop().into()),
-                Screen::MultihopSettings,
-            ))
-            .into_any_element(),
-            (divider()).into_any_element(),
-            (nav_row(cx, "s-vpn", "VPN settings", None, None, Screen::VpnSettings))
-                .into_any_element(),
-            (divider()).into_any_element(),
-            (nav_row(
-                cx,
-                "s-interface",
-                "User interface",
-                None,
-                None,
-                Screen::InterfaceSettings,
-            ))
-            .into_any_element(),
-            (divider()).into_any_element(),
-            (nav_row(
-                cx,
-                "s-split",
-                "Split tunneling",
-                None,
-                None,
-                Screen::SplitTunneling,
-            ))
-            .into_any_element(),
-            (divider()).into_any_element(),
-            (nav_row(
-                cx,
-                "s-api",
-                "API access methods",
-                None,
-                Some(self.current_api_method_name()),
-                Screen::ApiAccessMethods,
-            ))
-            .into_any_element(),
-            (divider()).into_any_element(),
-            (nav_row(cx, "s-support", "Support", None, None, Screen::Support)).into_any_element(),
-            (divider()).into_any_element(),
-            (nav_row(
-                cx,
-                "s-appinfo",
-                "App info",
-                None,
-                Some(if self.daemon_version.is_empty() {
-                    "…".into()
-                } else {
-                    self.daemon_version.clone()
-                }),
-                Screen::AppInfo,
-            ))
-            .into_any_element(),
-            (divider()).into_any_element(),
-            (nav_row(cx, "s-debug", "Developer tools", None, None, Screen::Debug))
-                .into_any_element(),
-        ];
+        let mut children: Vec<AnyElement> = Vec::new();
         children.extend(self.with_banner(Vec::new()));
+        let gap = |children: &mut Vec<AnyElement>| {
+            children.push(div().h(px(10.)).into_any_element());
+        };
+        children.push(nav_card_row(
+            cx,
+            "s-daita",
+            "DAITA",
+            Some(if s.tunnel_options.wireguard.daita.enabled {
+                "On".into()
+            } else {
+                "Off".into()
+            }),
+            Screen::DaitaSettings,
+        ));
+        gap(&mut children);
+        children.push(nav_card_row(
+            cx,
+            "s-multihop",
+            "Multihop",
+            Some(self.nav_label_for_multihop().into()),
+            Screen::MultihopSettings,
+        ));
+        gap(&mut children);
+        children.push(nav_card_row(
+            cx,
+            "s-vpn",
+            "VPN settings",
+            None,
+            Screen::VpnSettings,
+        ));
+        gap(&mut children);
+        children.push(nav_card_row(
+            cx,
+            "s-interface",
+            "User interface",
+            None,
+            Screen::InterfaceSettings,
+        ));
+        gap(&mut children);
+        children.push(nav_card_row(
+            cx,
+            "s-split",
+            "Split tunneling",
+            None,
+            Screen::SplitTunneling,
+        ));
+        gap(&mut children);
+        children.push(nav_card_row(
+            cx,
+            "s-api",
+            "API access methods",
+            Some(self.current_api_method_name()),
+            Screen::ApiAccessMethods,
+        ));
+        gap(&mut children);
+        children.push(nav_card_row(
+            cx,
+            "s-support",
+            "Support",
+            None,
+            Screen::Support,
+        ));
+        gap(&mut children);
+        children.push(nav_card_row(
+            cx,
+            "s-appinfo",
+            "App info",
+            Some(if self.daemon_version.is_empty() {
+                "…".into()
+            } else {
+                self.daemon_version.clone()
+            }),
+            Screen::AppInfo,
+        ));
+        gap(&mut children);
+        children.push(nav_card_row(
+            cx,
+            "s-debug",
+            "Developer tools",
+            None,
+            Screen::Debug,
+        ));
         children.push(div().h(px(16.)).into_any_element());
         children.push(
             button(
                 cx,
                 "settings-quit",
-                "Quit Mullvad VPN",
-                BtnKind::Ghost,
+                "Disconnect & quit",
+                BtnKind::Danger,
                 true,
-                handler(|this, _, cx| this.quit(cx)),
+                handler(|this, _, cx| this.quit_disconnect(cx)),
             )
             .into_any_element(),
         );
