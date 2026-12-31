@@ -704,54 +704,124 @@ impl MullvadApp {
         let img_top = bounds.size.height * crate::map::CENTER_Y_FRAC
             - (((90.0 - center_lat) / 180.0) as f32) * img_h;
         let weak = cx.entity().downgrade();
-        let map_area = div()
-            .id("world-map")
-            .relative()
-            .flex_1()
-            .overflow_hidden()
-            .bg(rgb(SPACE))
-            .on_scroll(cx.listener(|this, ev, _, cx| {
-                this.on_map_wheel(ev, cx);
-            }))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, ev, _, cx| {
-                    this.on_map_drag_start(ev, cx);
-                }),
-            )
-            .on_mouse_move(cx.listener(|this, ev, _, cx| {
-                this.on_map_drag_move(ev, cx);
-            }))
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|this, ev, _, cx| {
-                    this.on_map_mouse_up(ev, cx);
-                }),
-            )
-            .on_mouse_up_out(
-                MouseButton::Left,
-                cx.listener(|this, _, _, _cx| {
-                    this.map_drag = None;
-                }),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .left(img_left)
-                    .top(img_top)
-                    .w(img_w)
-                    .h(img_h)
-                    .child(img("images/world.png").w_full().h_full()),
-            )
-            .child(div().absolute().inset_0().child(marker_overlay(
-                markers,
-                pulse,
+        let use_globe = self.gui.use_3d_globe;
+        let map_area = if use_globe {
+            // 3D globe: cached CPU-rasterized frame + projected overlay
+            // (markers/hop arcs). Half resolution while the camera moves,
+            // full resolution (up to 2x) once settled.
+            let camera = crate::globe::GlobeCamera {
                 center_lat,
                 center_lon,
-                zoom,
-                crate::map::CENTER_Y_FRAC,
-                Some(weak),
-            )));
+                dist: crate::globe::dist_for_zoom(zoom),
+            };
+            let moving = self.map_anim.is_some() || self.map_drag.is_some();
+            let scale = if moving {
+                1.0
+            } else {
+                self.window_scale.clamp(1.0, 2.0)
+            };
+            let dev_w = ((f32::from(bounds.size.width) * scale) as u32).clamp(1, 1024);
+            let dev_h = ((f32::from(bounds.size.height) * scale) as u32).clamp(1, 1024);
+            let frame = self.globe_frame(camera, dev_w, dev_h);
+            let hops = self.connection_hops();
+            let mut markers = markers;
+            if let Some(entry) = self.entry_location() {
+                markers.push(CityMarker {
+                    lat: entry.0,
+                    lon: entry.1,
+                    kind: MarkerKind::City,
+                });
+            }
+            div()
+                .id("world-map")
+                .relative()
+                .flex_1()
+                .overflow_hidden()
+                .bg(rgb(SPACE))
+                .on_scroll(cx.listener(|this, ev, _, cx| {
+                    this.on_map_wheel(ev, cx);
+                }))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, ev, _, cx| {
+                        this.on_map_drag_start(ev, cx);
+                    }),
+                )
+                .on_mouse_move(cx.listener(|this, ev, _, cx| {
+                    this.on_map_drag_move(ev, cx);
+                }))
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(|this, ev, _, cx| {
+                        this.on_map_mouse_up(ev, cx);
+                    }),
+                )
+                .on_mouse_up_out(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, _cx| {
+                        this.map_drag = None;
+                        this.globe_grab = None;
+                    }),
+                )
+                .child(div().absolute().inset_0().child(img(frame).w_full().h_full()))
+                .child(div().absolute().inset_0().child(crate::globe::globe_overlay(
+                    markers,
+                    hops,
+                    pulse,
+                    camera,
+                    crate::map::CENTER_Y_FRAC,
+                    Some(weak),
+                )))
+        } else {
+            div()
+                .id("world-map")
+                .relative()
+                .flex_1()
+                .overflow_hidden()
+                .bg(rgb(SPACE))
+                .on_scroll(cx.listener(|this, ev, _, cx| {
+                    this.on_map_wheel(ev, cx);
+                }))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, ev, _, cx| {
+                        this.on_map_drag_start(ev, cx);
+                    }),
+                )
+                .on_mouse_move(cx.listener(|this, ev, _, cx| {
+                    this.on_map_drag_move(ev, cx);
+                }))
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(|this, ev, _, cx| {
+                        this.on_map_mouse_up(ev, cx);
+                    }),
+                )
+                .on_mouse_up_out(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, _cx| {
+                        this.map_drag = None;
+                    }),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .left(img_left)
+                        .top(img_top)
+                        .w(img_w)
+                        .h(img_h)
+                        .child(img("images/world.png").w_full().h_full()),
+                )
+                .child(div().absolute().inset_0().child(marker_overlay(
+                    markers,
+                    pulse,
+                    center_lat,
+                    center_lon,
+                    zoom,
+                    crate::map::CENTER_Y_FRAC,
+                    Some(weak),
+                )))
+        };
 
         // ----- Connection panel (translucent card over the map) -----
         let (status_text, status_color) = match &ts {

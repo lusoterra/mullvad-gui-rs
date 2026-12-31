@@ -252,12 +252,30 @@ pub struct MullvadApp {
     pub map_anim: Option<MapAnim>,
     pub map_drag: Option<(Point<Pixels>, f64, f64)>,
     pub map_bounds: Option<Bounds<Pixels>>,
+    /// Last GeoIP location reported while disconnected (the user's real
+    /// location); the start of the hop chain on the 3D globe, mirroring
+    /// Android's `offlineLocation`.
+    pub offline_location: Option<(f64, f64)>,
+    /// Lat/lon currently grabbed by an in-progress globe drag.
+    pub globe_grab: Option<(f64, f64)>,
+    /// Cached rasterized globe frame, keyed by quantized camera + size.
+    pub globe_cache: Option<(GlobeCacheKey, std::sync::Arc<gpui::RenderImage>)>,
+    pub window_scale: f32,
     pub features_expanded: bool,
 
     // Screen slide transitions (offsets mirror the official client's
     // view-transition directions; see transitions in upstream Electron).
     pub nav_serial: u64,
     pub nav_from: (f32, f32),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct GlobeCacheKey {
+    lat: i64,
+    lon: i64,
+    dist: i64,
+    w: u32,
+    h: u32,
 }
 
 #[derive(Debug, Clone)]
@@ -365,6 +383,10 @@ impl MullvadApp {
             map_anim: None,
             map_drag: None,
             map_bounds: None,
+            offline_location: None,
+            globe_grab: None,
+            globe_cache: None,
+            window_scale: 1.0,
             features_expanded: false,
             nav_serial: 0,
             nav_from: (0.0, 480.0),
@@ -693,6 +715,104 @@ impl MullvadApp {
 
     // ---------- Connection actions ----------
 
+    // ---------- 3D globe ----------
+
+    pub fn use_globe(&self) -> bool {
+        self.gui.use_3d_globe
+    }
+
+    pub fn globe_camera(&self) -> crate::globe::GlobeCamera {
+        let (lat, lon, zoom) = self.effective_camera();
+        crate::globe::GlobeCamera {
+            center_lat: lat,
+            center_lon: lon,
+            dist: crate::globe::dist_for_zoom(zoom),
+        }
+    }
+
+    /// Rasterized globe frame for the given device-pixel size, from cache
+    /// when the (quantized) camera and size haven't changed.
+    pub fn globe_frame(
+        &mut self,
+        camera: crate::globe::GlobeCamera,
+        w: u32,
+        h: u32,
+    ) -> std::sync::Arc<gpui::RenderImage> {
+        let key = GlobeCacheKey {
+            lat: (camera.center_lat * 500.0) as i64,
+            lon: (camera.center_lon * 500.0) as i64,
+            dist: (camera.dist * 500.0) as i64,
+            w,
+            h,
+        };
+        if let Some((k, img)) = &self.globe_cache {
+            if *k == key {
+                return img.clone();
+            }
+        }
+        let buf = crate::globe::render_globe(w, h, camera, crate::map::CENTER_Y_FRAC);
+        let img = crate::globe::render_image(w, h, buf);
+        self.globe_cache = Some((key, img.clone()));
+        img
+    }
+
+    /// Entry (multihop) relay coordinates for the current connection,
+    /// resolved from the relay list by hostname, else by entry city/country.
+    pub fn entry_location(&self) -> Option<(f64, f64)> {
+        let ts = self.tunnel_state.as_ref()?;
+        let loc = ts.get_location()?;
+        let list = self.relay_list.as_ref()?;
+        if let Some(host) = &loc.entry_hostname {
+            for country in &list.countries {
+                for city in &country.cities {
+                    if city.relays.iter().any(|r| &r.inner.hostname == host) {
+                        return Some((city.latitude, city.longitude));
+                    }
+                }
+            }
+        }
+        if let (Some(cc), Some(ci)) = (&loc.entry_country, &loc.entry_city) {
+            for country in &list.countries {
+                if country.code.as_str() == cc.as_str() {
+                    for city in &country.cities {
+                        if city.code.as_str() == ci.as_str() {
+                            return Some((city.latitude, city.longitude));
+                        }
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// Hop chain drawn on the globe, mirroring Android's ConnectionPath:
+    /// [last disconnected location, entry relay, exit relay], consecutive
+    /// pairs, too-close hops filtered out.
+    pub fn connection_hops(&self) -> Vec<((f64, f64), (f64, f64))> {
+        let Some(ts) = &self.tunnel_state else {
+            return Vec::new();
+        };
+        if !(ts.is_connected() || matches!(ts, TunnelState::Connecting { .. })) {
+            return Vec::new();
+        }
+        let Some(loc) = ts.get_location() else {
+            return Vec::new();
+        };
+        let mut chain: Vec<(f64, f64)> = Vec::new();
+        if let Some(off) = self.offline_location {
+            chain.push(off);
+        }
+        if let Some(entry) = self.entry_location() {
+            chain.push(entry);
+        }
+        chain.push((loc.latitude, loc.longitude));
+        chain
+            .windows(2)
+            .map(|w| (w[0], w[1]))
+            .filter(|(a, b)| crate::globe::hop_visible(*a, *b))
+            .collect()
+    }
+
     // ---------- Map camera ----------
 
     pub fn effective_camera(&self) -> (f64, f64, f64) {
@@ -711,7 +831,7 @@ impl MullvadApp {
 
     pub fn map_go_to(&mut self, lat: f64, lon: f64, zoom: f64, cx: &mut Context<Self>) {
         let (from_lat, from_lon, from_zoom) = self.effective_camera();
-        if cx.reduce_motion() {
+        if cx.reduce_motion() || !self.gui.animate_map {
             self.map_center_lat = lat;
             self.map_center_lon = lon;
             self.map_zoom = zoom;
@@ -768,6 +888,40 @@ impl MullvadApp {
         if dy == 0.0 {
             return;
         }
+        if self.use_globe() {
+            // Wheel up (dy > 0) zooms in: shrink the camera distance.
+            let factor = (1.0 + dy as f64 * 0.08).clamp(0.5, 2.0);
+            let (clat, clon, cz) = self.effective_camera();
+            let new_zoom = (cz * factor).clamp(1.0, 14.0);
+            self.map_center_lat = clat;
+            self.map_center_lon = clon;
+            // Keep the surface point under the cursor anchored (one
+            // iteration: shift the center by the lat/lon drift the zoom
+            // change introduces at the cursor pixel).
+            if let Some(b) = self.map_bounds {
+                let old_cam = crate::globe::GlobeCamera {
+                    center_lat: clat,
+                    center_lon: clon,
+                    dist: crate::globe::dist_for_zoom(cz),
+                };
+                let new_cam = crate::globe::GlobeCamera {
+                    center_lat: clat,
+                    center_lon: clon,
+                    dist: crate::globe::dist_for_zoom(new_zoom),
+                };
+                if let (Some(p), Some(q)) = (
+                    old_cam.unproject(ev.position, b, crate::map::CENTER_Y_FRAC),
+                    new_cam.unproject(ev.position, b, crate::map::CENTER_Y_FRAC),
+                ) {
+                    self.map_center_lat = (clat + (p.0 - q.0)).clamp(-85.0, 85.0);
+                    let dlon = ((p.1 - q.1 + 540.0) % 360.0) - 180.0;
+                    self.map_center_lon = clon + dlon;
+                }
+            }
+            self.map_zoom = new_zoom;
+            cx.notify();
+            return;
+        }
         // GPUI scroll delta: positive = scroll up (both X11 and Wayland
         // backends), so wheel-up (dy > 0) zooms in.
         let factor = (1.0 + dy as f64 * 0.08).clamp(0.5, 2.0);
@@ -799,6 +953,13 @@ impl MullvadApp {
         self.map_anim = None;
         let (lat, lon, _) = self.effective_camera();
         self.map_drag = Some((ev.position, lat, lon));
+        if self.use_globe()
+            && let Some(b) = self.map_bounds
+        {
+            self.globe_grab = self
+                .globe_camera()
+                .unproject(ev.position, b, crate::map::CENTER_Y_FRAC);
+        }
         cx.notify();
     }
 
@@ -806,6 +967,32 @@ impl MullvadApp {
         let Some((start, start_lat, start_lon)) = self.map_drag else {
             return;
         };
+        if self.use_globe() {
+            // Rotate the globe so the grabbed surface point follows the
+            // cursor: shift the camera center by the (incremental) lat/lon
+            // drift of the cursor ray across the sphere.
+            let Some(b) = self.map_bounds else { return };
+            let cam = crate::globe::GlobeCamera {
+                center_lat: self.map_center_lat,
+                center_lon: self.map_center_lon,
+                dist: crate::globe::dist_for_zoom(self.map_zoom),
+            };
+            let now = cam.unproject(ev.position, b, crate::map::CENTER_Y_FRAC);
+            match (self.globe_grab, now) {
+                (Some(grab), Some(now)) => {
+                    let dlat = now.0 - grab.0;
+                    let dlon = ((now.1 - grab.1 + 540.0) % 360.0) - 180.0;
+                    self.map_center_lat =
+                        (self.map_center_lat - dlat).clamp(-85.0, 85.0);
+                    self.map_center_lon -= dlon;
+                    self.globe_grab = Some(now);
+                }
+                (None, Some(now)) => self.globe_grab = Some(now),
+                _ => self.globe_grab = None,
+            }
+            cx.notify();
+            return;
+        }
         let Some(b) = self.map_bounds else { return };
         let scale_x = b.size.width / 360.0 * self.map_zoom as f32;
         let scale_y = b.size.height / 180.0 * self.map_zoom as f32;
@@ -824,6 +1011,7 @@ impl MullvadApp {
         if ev.button != MouseButton::Left {
             return;
         }
+        self.globe_grab = None;
         let Some((start, _, _)) = self.map_drag.take() else {
             return;
         };
@@ -838,18 +1026,36 @@ impl MullvadApp {
         let Some(bounds) = self.map_bounds else { return };
         let Some(list) = &self.relay_list else { return };
         let (clat, clon, zoom) = self.effective_camera();
+        let globe_cam = if self.use_globe() {
+            Some(crate::globe::GlobeCamera {
+                center_lat: clat,
+                center_lon: clon,
+                dist: crate::globe::dist_for_zoom(zoom),
+            })
+        } else {
+            None
+        };
         let mut best: Option<(f32, LocationConstraint)> = None;
         for country in &list.countries {
             for city in &country.cities {
-                let p = crate::map::project(
-                    city.latitude,
-                    city.longitude,
-                    bounds,
-                    clat,
-                    clon,
-                    zoom,
-                    crate::map::CENTER_Y_FRAC,
-                );
+                let p_opt = match &globe_cam {
+                    Some(cam) => cam.project_lat_lon(
+                        city.latitude,
+                        city.longitude,
+                        bounds,
+                        crate::map::CENTER_Y_FRAC,
+                    ),
+                    None => Some(crate::map::project(
+                        city.latitude,
+                        city.longitude,
+                        bounds,
+                        clat,
+                        clon,
+                        zoom,
+                        crate::map::CENTER_Y_FRAC,
+                    )),
+                };
+                let Some(p) = p_opt else { continue };
                 let dx = f32::from(p.x - pos.x);
                 let dy = f32::from(p.y - pos.y);
                 let dist = (dx * dx + dy * dy).sqrt();
@@ -1231,7 +1437,13 @@ impl MullvadApp {
                             }
                         }
                     }
-                    TunnelState::Disconnected { locked_down, .. } => {
+                    TunnelState::Disconnected {
+                        location,
+                        locked_down,
+                    } => {
+                        if let Some(loc) = location {
+                            self.offline_location = Some((loc.latitude, loc.longitude));
+                        }
                         if prev_connected || was_connecting {
                             if *locked_down {
                                 self.system_notify(
@@ -1339,6 +1551,7 @@ impl MullvadApp {
 
 impl gpui::Render for MullvadApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.window_scale = window.scale_factor();
         self.settle_map_animation();
         if self.map_anim.is_some() {
             window.request_animation_frame();

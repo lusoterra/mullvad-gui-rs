@@ -38,6 +38,11 @@ pub struct GuiSettings {
     pub completed_settings_migrations: Vec<String>,
     #[serde(rename = "animateMap")]
     pub animate_map: bool,
+    /// 3D globe map (default). When false, the classic flat 2D map is used
+    /// (fallback for slow machines). Own setting; the Electron app has no
+    /// equivalent, so it stays unknown-field-compatible both ways.
+    #[serde(rename = "use3dGlobe")]
+    pub use_3d_globe: bool,
 
     /// Any fields we do not model yet, kept so a downgrade to the Electron
     /// app (or a future version of this one) does not lose data.
@@ -60,6 +65,7 @@ impl Default for GuiSettings {
             settings_migration_notification_dismissed_for_version: String::new(),
             completed_settings_migrations: Vec::new(),
             animate_map: true,
+            use_3d_globe: true,
             extra: BTreeMap::new(),
         }
     }

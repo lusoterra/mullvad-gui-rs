@@ -16,6 +16,7 @@ mod app;
 mod assets;
 mod components;
 mod daemon;
+mod globe;
 mod guisettings;
 mod i18n;
 mod linux;

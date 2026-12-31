@@ -216,6 +216,24 @@ impl MullvadApp {
             .into_any_element(),
         );
         children.push(divider().into_any_element());
+        let globe = self.gui.use_3d_globe;
+        children.push(
+            toggle_row(
+                cx,
+                "ui-3d-globe",
+                &self.tr("3D globe map"),
+                Some("Disable on slow machines to use the classic 2D map".into()),
+                globe,
+                true,
+                handler(|this, _, cx| {
+                    this.gui.use_3d_globe = !this.gui.use_3d_globe;
+                    this.gui.save();
+                    cx.notify();
+                }),
+            )
+            .into_any_element(),
+        );
+        children.push(divider().into_any_element());
         let start_min = self.gui.start_minimized;
         children.push(
             toggle_row(
