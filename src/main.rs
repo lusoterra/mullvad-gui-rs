@@ -56,8 +56,8 @@ pub struct WinState {
     gui: guisettings::GuiSettings,
     start_minimized: bool,
     /// Layer-shell placement computed from the last tray activation point:
-    /// (top_anchored, margin_right_px, margin_edge_px).
-    placement: Option<(bool, f32, f32)>,
+    /// (panel edge, panel thickness px, margin_right, margin_top_along).
+    placement: Option<(PanelEdge, f32, f32, f32)>,
     /// Raw tray activation point (global coords from ksni), used to place
     /// the normal-window fallback next to the tray icon.
     tray_point: Option<(i32, i32)>,
@@ -96,53 +96,93 @@ pub fn display_bounds_for_point(cx: &App, x: i32, y: i32) -> Option<Bounds<Pixel
         .map(|d| d.bounds())
 }
 
-/// Window origin for the normal-window fallback: centered horizontally on
-/// the tray point, just above a bottom panel (below a top panel), clamped
-/// fully inside the display so the window can never overflow an edge.
+/// Which screen edge the panel/tray sits on, detected from the tray
+/// activation point (the icon must lie inside its panel).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PanelEdge {
+    Bottom,
+    Top,
+    Left,
+    Right,
+}
+
+/// (edge, estimated panel thickness px, display bounds) for a tray point.
+/// Thickness = twice the icon-center distance from that edge (icons sit
+/// centered in their panel), clamped to a sane panel range.
+pub fn panel_edge_for_point(
+    cx: &App,
+    x: i32,
+    y: i32,
+) -> Option<(PanelEdge, f32, Bounds<Pixels>)> {
+    let b = display_bounds_for_point(cx, x, y)?;
+    let (dw, dh) = (f32::from(b.size.width), f32::from(b.size.height));
+    let local_x = x as f32 - f32::from(b.left());
+    let local_y = y as f32 - f32::from(b.top());
+    let candidates = [
+        (PanelEdge::Bottom, dh - local_y),
+        (PanelEdge::Top, local_y),
+        (PanelEdge::Left, local_x),
+        (PanelEdge::Right, dw - local_x),
+    ];
+    let (edge, dist) = candidates
+        .iter()
+        .min_by(|a, b2| a.1.partial_cmp(&b2.1).unwrap_or(std::cmp::Ordering::Equal))
+        .copied()?;
+    let thickness = (2.0 * dist).clamp(24.0, 72.0);
+    Some((edge, thickness, b))
+}
+
+/// Window origin for the normal-window fallback: flush against the panel
+/// edge (zero clearance), centered on the tray icon along the edge,
+/// clamped fully inside the display.
 pub fn fallback_origin(cx: &App, tray_point: Option<(i32, i32)>) -> Option<Point<Pixels>> {
     let (x, y) = tray_point?;
-    let b = display_bounds_for_point(cx, x, y)?;
+    let (edge, thickness, b) = panel_edge_for_point(cx, x, y)?;
     let win_w = f32::from(px(theme::WINDOW_W));
     let win_h = f32::from(px(theme::WINDOW_H));
     let (dw, dh) = (f32::from(b.size.width), f32::from(b.size.height));
     let local_x = x as f32 - f32::from(b.left());
     let local_y = y as f32 - f32::from(b.top());
-    let ox = (local_x - win_w / 2.0).clamp(0.0, (dw - win_w).max(0.0));
-    let oy = if local_y < dh / 2.0 {
-        (local_y + 30.0).clamp(0.0, (dh - win_h).max(0.0))
-    } else {
-        (local_y - win_h - 30.0).clamp(0.0, (dh - win_h).max(0.0))
+    let max_ox = (dw - win_w).max(0.0);
+    let max_oy = (dh - win_h).max(0.0);
+    let (ox, oy) = match edge {
+        PanelEdge::Bottom => (
+            (local_x - win_w / 2.0).clamp(0.0, max_ox),
+            (dh - thickness - win_h).clamp(0.0, max_oy),
+        ),
+        PanelEdge::Top => ((local_x - win_w / 2.0).clamp(0.0, max_ox), thickness.min(max_oy)),
+        PanelEdge::Left => (
+            thickness.min(max_ox),
+            (local_y - win_h / 2.0).clamp(0.0, max_oy),
+        ),
+        PanelEdge::Right => (
+            (dw - thickness - win_w).clamp(0.0, max_ox),
+            (local_y - win_h / 2.0).clamp(0.0, max_oy),
+        ),
     };
-    Some(point(
-        b.left() + px(ox),
-        b.top() + px(oy),
-    ))
+    Some(point(b.left() + px(ox), b.top() + px(oy)))
 }
 
-/// Compute layer-shell placement that centers the window horizontally on
-/// the tray icon at (`x`, `y`) (global screen coords from ksni), on the
-/// display containing that point (falling back to the first display).
-pub fn placement_for_point(cx: &App, x: i32, y: i32) -> (bool, f32, f32) {
-    let Some(b) = display_bounds_for_point(cx, x, y) else {
-        return (false, 8.0, 44.0);
+/// Compute layer-shell placement flush against the panel edge, centered
+/// on the tray icon (horizontally on top/bottom panels, vertically on
+/// side panels). Returns (edge, thickness, margin_right, margin_top_along).
+pub fn placement_for_point(cx: &App, x: i32, y: i32) -> (PanelEdge, f32, f32, f32) {
+    let Some((edge, thickness, b)) = panel_edge_for_point(cx, x, y) else {
+        return (PanelEdge::Bottom, 36.0, 8.0, 0.0);
     };
     let (dw, dh) = (f32::from(b.size.width), f32::from(b.size.height));
     let local_x = x as f32 - f32::from(b.left());
     let local_y = y as f32 - f32::from(b.top());
-    let top_anchored = local_y < dh / 2.0;
-    let win_w = f32::from(gpui::px(theme::WINDOW_W));
+    let win_w = f32::from(px(theme::WINDOW_W));
+    let win_h = f32::from(px(theme::WINDOW_H));
     let margin_right = (dw - local_x - win_w / 2.0).clamp(0.0, (dw - win_w).max(0.0));
-    let margin_edge = if top_anchored {
-        (local_y + 26.0).clamp(8.0, 200.0)
-    } else {
-        (dh - local_y + 26.0).clamp(8.0, 200.0)
-    };
+    let margin_top_along = (local_y - win_h / 2.0).clamp(0.0, (dh - win_h).max(0.0));
     debug_log(format!(
-        "tray placement point=({x},{y}) display={dw}x{dh}@{},{:?} local=({local_x:.0},{local_y:.0}) top={top_anchored} margin_right={margin_right:.0} margin_edge={margin_edge:.0}",
+        "tray placement point=({x},{y}) display={dw}x{dh}@{},{:?} local=({local_x:.0},{local_y:.0}) edge={edge:?} thickness={thickness:.0} margin_right={margin_right:.0} margin_top_along={margin_top_along:.0}",
         f32::from(b.left()),
         f32::from(b.top())
     ));
-    (top_anchored, margin_right, margin_edge)
+    (edge, thickness, margin_right, margin_top_along)
 }
 
 pub fn set_tray_placement(cx: &App, x: i32, y: i32) {
@@ -257,14 +297,20 @@ fn open_main_window(cx: &mut App) {
                 namespace: "mullvad-gui-rs".to_string(),
                 layer: Layer::Top,
                 anchor: match placement {
-                    Some((true, _, _)) => Anchor::TOP | Anchor::RIGHT,
+                    Some((PanelEdge::Top, _, _, _)) => Anchor::TOP | Anchor::RIGHT,
+                    Some((PanelEdge::Left, _, _, _)) => Anchor::LEFT | Anchor::TOP,
+                    Some((PanelEdge::Right, _, _, _)) => Anchor::RIGHT | Anchor::TOP,
                     _ => Anchor::BOTTOM | Anchor::RIGHT,
                 },
                 exclusive_zone: None,
+                // Flush against the panel edge: the perpendicular margin
+                // is exactly the estimated panel thickness (zero clearance).
                 margin: Some(match placement {
-                    Some((true, right, edge)) => (px(edge), px(right), px(0.), px(0.)),
-                    Some((false, right, edge)) => (px(0.), px(right), px(edge), px(0.)),
-                    None => (px(0.), px(8.), px(44.), px(0.)),
+                    Some((PanelEdge::Bottom, t, right, _)) => (px(0.), px(right), px(t), px(0.)),
+                    Some((PanelEdge::Top, t, right, _)) => (px(t), px(right), px(0.), px(0.)),
+                    Some((PanelEdge::Left, t, _, along)) => (px(along), px(0.), px(0.), px(t)),
+                    Some((PanelEdge::Right, t, _, along)) => (px(along), px(t), px(0.), px(0.)),
+                    None => (px(0.), px(8.), px(36.), px(0.)),
                 }),
                 keyboard_interactivity: KeyboardInteractivity::OnDemand,
                 ..Default::default()
