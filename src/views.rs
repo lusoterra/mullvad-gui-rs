@@ -24,6 +24,10 @@ pub fn fmt_date(ts: &chrono::DateTime<chrono::Utc>) -> String {
     ts.format("%Y-%m-%d").to_string()
 }
 
+pub fn fmt_datetime(ts: &chrono::DateTime<chrono::Utc>) -> String {
+    ts.format("%-d %b %Y, %H:%M").to_string()
+}
+
 pub fn fmt_duration(secs: u64) -> String {
     let days = secs / 86400;
     let hours = (secs % 86400) / 3600;
@@ -1419,52 +1423,7 @@ impl MullvadApp {
             mullvad_types::device::DeviceState::LoggedIn(ad) => ad.device.pretty_name(),
             _ => "Unknown device".into(),
         };
-        children.push(
-            nav_row(
-                cx,
-                "acc-device",
-                "Device",
-                Some(device_name),
-                None,
-                Screen::ManageDevices,
-            )
-            .into_any_element(),
-        );
-        children.push(divider().into_any_element());
-
-        let number = self.current_account_number().unwrap_or_default();
-        let number_cell = number.clone();
-        children.push(
-            div()
-                .id("acc-number")
-                .w_full()
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .py(px(12.))
-                .px(px(16.))
-                .cursor_pointer()
-                .hover(|s| s.bg(a(WHITE, 0.04)))
-                .child(row_label("Account number", Some(number.clone())))
-                .child(icon("icon-copy", px(18.)).text_color(text_secondary()))
-                .on_mouse_up(
-                    MouseButton::Left,
-                    cx.listener(move |this, _, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(number_cell.clone()));
-                        this.set_banner("Account number copied to the clipboard.", "info");
-                        cx.notify();
-                    }),
-                )
-                .into_any_element(),
-        );
-        children.push(divider().into_any_element());
-
-        let paid_until = match &self.account_data {
-            Some(data) => fmt_date(&data.expiry),
-            None => "…".into(),
-        };
-        let expired = self.account_data.as_ref().is_some_and(|d| d.is_expired());
+        children.push(small_text("Device name").into_any_element());
         children.push(
             div()
                 .w_full()
@@ -1472,47 +1431,137 @@ impl MullvadApp {
                 .flex_row()
                 .items_center()
                 .justify_between()
-                .py(px(12.))
-                .px(px(16.))
-                .child(row_label("Paid until", None))
+                .py(px(4.))
                 .child(
                     div()
-                        .text_size(px(15.))
-                        .text_color(rgb(if expired { RED } else { WHITE }))
-                        .child(paid_until),
+                        .text_size(px(16.))
+                        .text_color(rgb(WHITE))
+                        .child(device_name),
+                )
+                .child(
+                    div()
+                        .id("acc-manage-devices")
+                        .text_size(px(14.))
+                        .text_color(rgb(WHITE))
+                        .underline()
+                        .cursor_pointer()
+                        .child("Manage devices")
+                        .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                            this.navigate(Screen::ManageDevices, cx);
+                        })),
                 )
                 .into_any_element(),
         );
-        children.push(divider().into_any_element());
 
-        children.push(section_title("Account").into_any_element());
+        let number = self.current_account_number().unwrap_or_default();
+        let shown_number = if self.show_account_number {
+            number.clone()
+        } else {
+            "\u{2022}".repeat(16)
+        };
+        let number_copy = number.clone();
+        children.push(div().h(px(14.)).into_any_element());
+        children.push(small_text("Account number").into_any_element());
+        children.push(
+            div()
+                .w_full()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .py(px(4.))
+                .child(
+                    div()
+                        .text_size(px(16.))
+                        .text_color(rgb(WHITE))
+                        .child(shown_number),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(4.))
+                        .child(icon_btn(
+                            cx,
+                            if self.show_account_number {
+                                "icon-hide"
+                            } else {
+                                "icon-show"
+                            },
+                            px(22.),
+                            handler(|this, _, cx| {
+                                this.show_account_number = !this.show_account_number;
+                                cx.notify();
+                            }),
+                        ))
+                        .child(icon_btn(cx, "icon-copy", px(20.), handler(move |this, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(number_copy.clone()));
+                            this.set_banner("Account number copied to the clipboard.", "info");
+                            cx.notify();
+                        }))),
+                )
+                .into_any_element(),
+        );
+
+        let (paid_until, expired) = match &self.account_data {
+            Some(data) => (fmt_datetime(&data.expiry), data.is_expired()),
+            None => ("…".into(), false),
+        };
+        children.push(div().h(px(14.)).into_any_element());
+        children.push(small_text("Paid until").into_any_element());
+        children.push(
+            div()
+                .pt(px(4.))
+                .text_size(px(16.))
+                .text_color(rgb(if expired { RED } else { WHITE }))
+                .child(paid_until)
+                .into_any_element(),
+        );
+
+        children.push(div().h(px(20.)).into_any_element());
         children.push(
             div()
                 .flex()
                 .flex_col()
                 .gap(px(10.))
                 .children(vec![
-                    (button(
-                        cx,
-                        "buy-more",
-                        "Buy more credit",
-                        BtnKind::Primary,
-                        true,
-                        handler(|this, _, _| {
+                    div()
+                        .id("buy-more")
+                        .w_full()
+                        .h(px(46.))
+                        .rounded(px(4.))
+                        .bg(rgb(GREEN_80))
+                        .flex()
+                        .items_center()
+                        .px(px(16.))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(rgb(GREEN)))
+                        .child(div().w(px(18.)))
+                        .child(
+                            div()
+                                .flex_1()
+                                .text_center()
+                                .text_size(px(16.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(WHITE))
+                                .child("Buy more credit"),
+                        )
+                        .child(icon("icon-external", px(18.)).text_color(rgb(WHITE)))
+                        .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| {
                             this.send(DaemonCmd::GetWwwAuthToken);
-                        }),
-                    ))
-                    .into_any_element(),
-                    (button(
+                        }))
+                        .into_any_element(),
+                    button(
                         cx,
                         "redeem-voucher-acc",
                         "Redeem voucher",
-                        BtnKind::Ghost,
+                        BtnKind::Green,
                         true,
                         handler(|this, _, cx| this.navigate(Screen::RedeemVoucher, cx)),
-                    ))
+                    )
                     .into_any_element(),
-                    (button(
+                    button(
                         cx,
                         "logout-btn",
                         "Log out",
@@ -1522,12 +1571,11 @@ impl MullvadApp {
                             this.send(DaemonCmd::Logout);
                             cx.notify();
                         }),
-                    ))
+                    )
                     .into_any_element(),
                 ])
                 .into_any_element(),
         );
-
         div()
             .size_full()
             .flex()
@@ -1536,8 +1584,6 @@ impl MullvadApp {
             .child(screen_header(cx, "Account", true, None, None))
             .child(self.page(children))
     }
-
-    // ---------- Expired / voucher ----------
 
     pub fn expired_view(&mut self, cx: &mut Context<Self>) -> Div {
         let expiry = self

@@ -177,6 +177,7 @@ pub struct MullvadApp {
     pub device_state: DeviceState,
     pub account_history: Vec<String>,
     pub account_data: Option<AccountData>,
+    pub show_account_number: bool,
     pub feature_indicators: Option<FeatureIndicators>,
 
     pub busy: bool,
@@ -270,6 +271,7 @@ impl MullvadApp {
             device_state: DeviceState::LoggedOut,
             account_history: Vec::new(),
             account_data: None,
+            show_account_number: false,
             feature_indicators: None,
             busy: false,
             banner: None,
