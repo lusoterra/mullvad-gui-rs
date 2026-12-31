@@ -97,6 +97,46 @@ pub fn button(
     el.child(label.to_string()).into_any_element()
 }
 
+/// Compact variant of `button` (38px), used in the connection panel.
+pub fn button_sm(
+    cx: &mut Context<MullvadApp>,
+    id: &str,
+    label: &str,
+    kind: BtnKind,
+    enabled: bool,
+    on_click: Handler,
+) -> AnyElement {
+    let (bg, hover_bg, fg) = match kind {
+        BtnKind::Primary => (BLUE_80, BLUE_60, WHITE),
+        BtnKind::Ghost => (BLUE_10, BLUE_20, WHITE),
+        BtnKind::Danger => (RED_80, RED, WHITE),
+        BtnKind::Green => (GREEN_80, GREEN, WHITE),
+    };
+    let mut el = div()
+        .id(id.to_string())
+        .w_full()
+        .h(px(38.))
+        .rounded(px(4.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(px(14.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(rgb(fg))
+        .bg(rgb(bg));
+    if enabled {
+        el = el
+            .cursor_pointer()
+            .hover(move |s| s.bg(rgb(hover_bg)))
+            .on_mouse_up(MouseButton::Left, cx.listener(move |this, _, w, cx| {
+                on_click(this, w, cx)
+            }));
+    } else {
+        el = el.opacity(0.45);
+    }
+    el.child(label.to_string()).into_any_element()
+}
+
 pub fn switch(
     cx: &mut Context<MullvadApp>,
     id: &str,
@@ -342,13 +382,13 @@ pub fn pill(
 ) -> AnyElement {
     let mut el = div()
         .id(id.to_string())
-        .px(px(10.))
-        .py(px(3.))
+        .px(px(8.))
+        .py(px(2.))
         .rounded_full()
         .border_1()
         .border_color(a(WHITE, 0.35))
         .bg(a(WHITE, 0.05))
-        .text_size(px(12.))
+        .text_size(px(11.))
         .text_color(rgb(WHITE));
     if let Some(h) = on_click {
         el = el

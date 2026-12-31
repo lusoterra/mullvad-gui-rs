@@ -590,33 +590,39 @@ impl MullvadApp {
                 .flex()
                 .flex_row()
                 .items_center()
-                .justify_between()
+                .gap(px(10.))
+                .child(
+                    div()
+                        .size(px(42.))
+                        .rounded_full()
+                        .bg(a(0x000000, 0.35))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(img("images/logo-icon.svg").size(px(32.))),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .text_size(px(18.))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(rgb(WHITE))
+                        .truncate()
+                        .child("MULLVAD VPN"),
+                )
                 .child(icon_btn(
                     cx,
                     "icon-account-circle",
-                    px(26.),
+                    px(24.),
                     handler(|this, _, cx| {
                         this.navigate(Screen::Account, cx);
                     }),
                 ))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .child(img("images/logo-icon.svg").size(px(30.)))
-                        .child(
-                            div()
-                                .text_size(px(17.))
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(rgb(WHITE))
-                                .child(if connected { "MULLVAD VPN" } else { "MULLVAD" }),
-                        ),
-                )
                 .child(icon_btn(
                     cx,
                     "icon-settings-filled",
-                    px(26.),
+                    px(24.),
                     handler(|this, _, cx| {
                         this.navigate(Screen::Settings, cx);
                     }),
@@ -653,12 +659,19 @@ impl MullvadApp {
                     div()
                         .flex()
                         .flex_row()
-                        .justify_between()
-                        .px(px(16.))
-                        .pb(px(10.))
-                        .text_size(px(12.))
-                        .text_color(a(WHITE, 0.75))
-                        .child(format!("{}: {device_name}", self.tr("Device name")))
+                        .items_center()
+                        .gap(px(8.))
+                        .px(px(4.))
+                        .pt(px(6.))
+                        .text_size(px(11.))
+                        .text_color(a(WHITE, 0.8))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .truncate()
+                                .child(format!("{}: {device_name}", self.tr("Device name"))),
+                        )
                         .child(time_left)
                         .into_any_element(),
                 );
@@ -669,8 +682,9 @@ impl MullvadApp {
             .flex()
             .flex_col()
             .bg(rgb(if connected { GREEN_80 } else { BLUE }))
-            .px(px(8.))
-            .pt(px(10.))
+            .px(px(12.))
+            .pt(px(12.))
+            .pb(px(10.))
             .children(header_children);
 
         // ----- Map with camera (zoom/pan, animated flights) -----
@@ -687,7 +701,7 @@ impl MullvadApp {
         // the camera center at 30% of the visible height (above the panel).
         let img_left = bounds.size.width / 2.0
             - (((center_lon + 180.0) / 360.0) as f32) * img_w;
-        let img_top = bounds.size.height * 0.5
+        let img_top = bounds.size.height * crate::map::CENTER_Y_FRAC
             - (((90.0 - center_lat) / 180.0) as f32) * img_h;
         let weak = cx.entity().downgrade();
         let map_area = div()
@@ -749,8 +763,15 @@ impl MullvadApp {
         };
         let location_title = self.selected_location_label();
         let endpoint_line = match &ts {
-            Some(TunnelState::Connected { endpoint, .. })
-            | Some(TunnelState::Connecting { endpoint, .. }) => endpoint.to_string(),
+            Some(TunnelState::Connected { location, .. })
+            | Some(TunnelState::Connecting { location, .. }) => match location {
+                Some(loc) => match (&loc.hostname, &loc.entry_hostname) {
+                    (Some(exit), Some(entry)) => format!("{exit} via {entry}"),
+                    (Some(exit), None) => exit.clone(),
+                    _ => String::new(),
+                },
+                None => String::new(),
+            },
             _ => String::new(),
         };
 
@@ -948,7 +969,7 @@ impl MullvadApp {
                 .flex()
                 .flex_row()
                 .gap(px(8.))
-                .child(div().flex_1().child(button(
+                .child(div().flex_1().child(button_sm(
                     cx,
                     "switch-location-btn",
                     &self.tr("Switch location"),
@@ -962,8 +983,8 @@ impl MullvadApp {
                 .child(
                     div()
                         .id("reconnect-btn")
-                        .w(px(46.))
-                        .h(px(46.))
+                        .w(px(38.))
+                        .h(px(38.))
                         .rounded(px(4.))
                         .bg(rgb(BLUE_80))
                         .flex()
@@ -983,7 +1004,7 @@ impl MullvadApp {
         );
         if connected || connecting {
             panel_children.push(
-                button(
+                button_sm(
                     cx,
                     "disconnect-btn",
                     &self.tr("Disconnect"),
@@ -995,7 +1016,7 @@ impl MullvadApp {
             );
         } else {
             panel_children.push(
-                button(
+                button_sm(
                     cx,
                     "connect-btn",
                     if self.busy {
@@ -1013,17 +1034,19 @@ impl MullvadApp {
 
         let panel_bg: Hsla = rgb(0x101823).into();
         let panel = div()
-            .mx(px(8.))
-            .mb(px(8.))
+            .absolute()
+            .left(px(8.))
+            .right(px(8.))
+            .bottom(px(8.))
             .rounded(px(8.))
             .border_1()
             .border_color(a(WHITE, 0.08))
-            .bg(panel_bg.alpha(0.88))
-            .px(px(14.))
-            .py(px(12.))
+            .bg(panel_bg.alpha(0.82))
+            .px(px(12.))
+            .py(px(10.))
             .flex()
             .flex_col()
-            .gap(px(8.))
+            .gap(px(6.))
             .children(panel_children);
 
         div()
@@ -1032,8 +1055,7 @@ impl MullvadApp {
             .flex_col()
             .bg(rgb(DARK_BLUE))
             .child(header)
-            .child(map_area)
-            .child(panel)
+            .child(map_area.child(panel))
     }
 
     // ---------- Location selection ----------

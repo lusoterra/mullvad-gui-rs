@@ -27,7 +27,7 @@ fn wrap_lon_diff(d: f64) -> f64 {
 
 /// Project a geographic coordinate through the camera (center + zoom).
 /// Zoom 1.0 shows the whole world width across the bounds.
-pub const CENTER_Y_FRAC: f32 = 0.5;
+pub const CENTER_Y_FRAC: f32 = 0.30;
 
 pub fn project(
     lat: f64,
