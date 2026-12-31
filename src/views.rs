@@ -563,6 +563,17 @@ impl MullvadApp {
                 kind: MarkerKind::Selected,
             });
         }
+        // Our real location while disconnected (red marker, like the
+        // official client's unsecured location marker).
+        if matches!(self.tunnel_state, Some(TunnelState::Disconnected { .. }))
+            && let Some((la, lo)) = self.offline_location
+        {
+            markers.push(CityMarker {
+                lat: la,
+                lon: lo,
+                kind: MarkerKind::Selected,
+            });
+        }
         // Current endpoint.
         if let Some(ts) = &self.tunnel_state
             && let Some(loc) = ts.get_location()
@@ -629,7 +640,7 @@ impl MullvadApp {
                 ))
                 .into_any_element(),
         ];
-        if connected {
+        {
             let device_name = match &self.device_state {
                 mullvad_types::device::DeviceState::LoggedIn(ad) => ad.device.pretty_name(),
                 _ => String::new(),
@@ -677,11 +688,20 @@ impl MullvadApp {
                 );
             }
         }
+        let header_color = match &ts {
+            Some(TunnelState::Connected { .. }) | Some(TunnelState::Connecting { .. }) => GREEN,
+            Some(TunnelState::Disconnecting(a)) => match a {
+                talpid_types::tunnel::ActionAfterDisconnect::Nothing => RED,
+                _ => GREEN,
+            },
+            Some(TunnelState::Disconnected { .. }) | Some(TunnelState::Error(_)) => RED,
+            None => BLUE,
+        };
         let header = div()
             .w_full()
             .flex()
             .flex_col()
-            .bg(rgb(if connected { GREEN_80 } else { BLUE }))
+            .bg(rgb(header_color))
             .px(px(12.))
             .pt(px(12.))
             .pb(px(10.))
@@ -831,7 +851,27 @@ impl MullvadApp {
             Some(TunnelState::Error(_)) => ("ERROR", RED),
             _ => ("UNSECURED", NEW_RED),
         };
-        let location_title = self.selected_location_label();
+        let location_title = match &ts {
+            Some(TunnelState::Connected {
+                location: Some(loc),
+                ..
+            })
+            | Some(TunnelState::Connecting {
+                location: Some(loc),
+                ..
+            }) => {
+                let country = self.geo_country_label(&loc.country);
+                match &loc.city {
+                    Some(ci) => format!("{}, {}", country, self.city_name(&loc.country, ci)),
+                    None => country,
+                }
+            }
+            Some(TunnelState::Disconnected {
+                location: Some(loc),
+                ..
+            }) => self.geo_country_label(&loc.country),
+            _ => self.selected_location_label(),
+        };
         let endpoint_line = match &ts {
             Some(TunnelState::Connected { location, .. })
             | Some(TunnelState::Connecting { location, .. }) => match location {

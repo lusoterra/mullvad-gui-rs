@@ -262,6 +262,10 @@ pub struct MullvadApp {
     /// Cached rasterized globe frame, keyed by quantized camera + size.
     pub globe_cache: Option<(GlobeCacheKey, std::sync::Arc<gpui::RenderImage>)>,
     pub window_scale: f32,
+    /// Last moment the map was used (wheel/drag/click/hover); the idle
+    /// return flight triggers 10s after this.
+    pub last_map_use: Instant,
+    pub ticker_started: bool,
     pub features_expanded: bool,
 
     // Screen slide transitions (offsets mirror the official client's
@@ -307,6 +311,7 @@ impl MullvadApp {
             let ph = crate::i18n::translate(&locale, ph);
             cx.new(|cx| TextInput::new(cx, &ph, ""))
         };
+        let offline_location = gui.last_known_location;
         let this = Self {
             cmd_tx,
             tray_tx,
@@ -384,10 +389,12 @@ impl MullvadApp {
             map_anim: None,
             map_drag: None,
             map_bounds: None,
-            offline_location: None,
+            offline_location,
             globe_last: None,
             globe_cache: None,
             window_scale: 1.0,
+            last_map_use: Instant::now(),
+            ticker_started: false,
             features_expanded: false,
             nav_serial: 0,
             nav_from: (0.0, 480.0),
@@ -677,6 +684,16 @@ impl MullvadApp {
             .unwrap_or_else(|| code.to_uppercase())
     }
 
+    /// Display label for a GeoIP country field, which may be a code
+    /// ("be") or a full name ("Belgium") depending on the source.
+    pub fn geo_country_label(&self, country: &str) -> String {
+        if country.len() == 2 {
+            self.country_name(country)
+        } else {
+            country.to_string()
+        }
+    }
+
     pub fn city_name(&self, country: &str, city: &str) -> String {
         self.relay_list
             .as_ref()
@@ -822,6 +839,7 @@ impl MullvadApp {
     }
 
     pub fn map_go_to(&mut self, lat: f64, lon: f64, zoom: f64, cx: &mut Context<Self>) {
+        self.touch_map();
         let (from_lat, from_lon, from_zoom) = self.effective_camera();
         if cx.reduce_motion() || !self.gui.animate_map {
             self.map_center_lat = lat;
@@ -872,6 +890,7 @@ impl MullvadApp {
     }
 
     pub fn on_map_wheel(&mut self, ev: &ScrollEvent, cx: &mut Context<Self>) {
+        self.touch_map();
         self.map_anim = None;
         let dy: f32 = match ev.delta {
             ScrollDelta::Lines(p) => p.y,
@@ -942,6 +961,7 @@ impl MullvadApp {
     }
 
     pub fn on_map_drag_start(&mut self, ev: &MouseDownEvent, cx: &mut Context<Self>) {
+        self.touch_map();
         self.map_anim = None;
         let (lat, lon, _) = self.effective_camera();
         self.map_drag = Some((ev.position, lat, lon));
@@ -1014,6 +1034,7 @@ impl MullvadApp {
     }
 
     pub fn on_map_click(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) {
+        self.touch_map();
         let Some(bounds) = self.map_bounds else { return };
         let Some(list) = &self.relay_list else { return };
         let (clat, clon, zoom) = self.effective_camera();
@@ -1090,13 +1111,77 @@ impl MullvadApp {
 
     // ---------- Tray ----------
 
+    pub fn touch_map(&mut self) {
+        self.last_map_use = Instant::now();
+    }
+
+    /// Tray lock frame target per connection state (upstream
+    /// tray-icon-controller targets: unsecured 0, secured 8, securing 9);
+    /// the ticker walks the current frame toward it at 100ms/frame.
+    pub fn tray_target_frame(&self) -> u8 {
+        match &self.tunnel_state {
+            Some(TunnelState::Connected { .. }) => 8,
+            Some(TunnelState::Connecting { .. }) => 9,
+            _ => 0,
+        }
+    }
+
+    pub fn tray_tick(&mut self) {
+        let target = self.tray_target_frame();
+        if self.tray_frame < target {
+            self.tray_frame += 1;
+            self.push_tray_state();
+        } else if self.tray_frame > target {
+            self.tray_frame -= 1;
+            self.push_tray_state();
+        }
+    }
+
+    /// Where the camera should return after 10s idle: the connected
+    /// server, or your real location when disconnected.
+    pub fn idle_target(&self) -> Option<(f64, f64, f64)> {
+        if let Some(ts) = &self.tunnel_state {
+            if ts.is_connected() || matches!(ts, TunnelState::Connecting { .. }) {
+                if let Some(loc) = ts.get_location() {
+                    return Some((loc.latitude, loc.longitude, 5.0));
+                }
+            }
+        }
+        self.offline_location.map(|(lat, lon)| (lat, lon, 4.0))
+    }
+
+    pub fn idle_map_check(&mut self, cx: &mut Context<Self>) {
+        if self.screen != Screen::Main
+            || self.map_anim.is_some()
+            || self.map_drag.is_some()
+            || self.last_map_use.elapsed() < std::time::Duration::from_secs(10)
+        {
+            return;
+        }
+        let Some((tlat, tlon, tzoom)) = self.idle_target() else {
+            return;
+        };
+        let dlon = ((tlon - self.map_center_lon + 540.0) % 360.0) - 180.0;
+        if (tlat - self.map_center_lat).abs() > 0.5
+            || dlon.abs() > 0.5
+            || (tzoom - self.map_zoom).abs() > 0.3
+        {
+            self.map_go_to(tlat, tlon, tzoom, cx);
+        }
+    }
+
     pub fn compute_tray_state(&self) -> TrayState {
-        let (icon, connected, connecting, disconnected) = match &self.tunnel_state {
+        let (mut icon, connected, connecting, disconnected) = match &self.tunnel_state {
             Some(TunnelState::Connected { .. }) => (TrayIconState::Secured, true, false, false),
             Some(TunnelState::Connecting { .. }) => (TrayIconState::Securing, false, true, false),
             Some(TunnelState::Error(_)) => (TrayIconState::Notification, false, false, true),
             _ => (TrayIconState::Unsecured, false, false, true),
         };
+        // While the lock frame is walking toward its target, show the
+        // animation frames (upstream KeyframeAnimation behavior).
+        if icon != TrayIconState::Notification && self.tray_frame != self.tray_target_frame() {
+            icon = TrayIconState::Securing;
+        }
         let mut tooltip = "Mullvad VPN".to_string();
         if connected || connecting {
             tooltip = format!("Mullvad VPN - {}", self.selected_location_label());
@@ -1433,7 +1518,26 @@ impl MullvadApp {
                         locked_down,
                     } => {
                         if let Some(loc) = location {
-                            self.offline_location = Some((loc.latitude, loc.longitude));
+                            let (la, lo) = (loc.latitude, loc.longitude);
+                            self.offline_location = Some((la, lo));
+                            let changed = self
+                                .gui
+                                .last_known_location
+                                .map(|(a, b)| (a - la).abs() > 0.05 || (b - lo).abs() > 0.05)
+                                .unwrap_or(true);
+                            if changed {
+                                self.gui.last_known_location = Some((la, lo));
+                                self.gui.save();
+                            }
+                            // Initial snapshot while disconnected: place
+                            // the camera on our real location right away
+                            // (like the official client's default view).
+                            if self.tunnel_state.is_none() {
+                                self.map_anim = None;
+                                self.map_center_lat = la;
+                                self.map_center_lon = lo;
+                                self.map_zoom = 4.0;
+                            }
                         }
                         if prev_connected || was_connecting {
                             if *locked_down {
@@ -1445,7 +1549,10 @@ impl MullvadApp {
                             } else {
                                 self.system_notify("Disconnected from Mullvad", "", cx);
                             }
-                            self.map_go_to(0.0, 0.0, 1.0, cx);
+                            match self.offline_location {
+                                Some((la, lo)) => self.map_go_to(la, lo, 4.0, cx),
+                                None => self.map_go_to(0.0, 0.0, 1.0, cx),
+                            }
                         }
                     }
                     TunnelState::Error(err) => {
@@ -1543,6 +1650,26 @@ impl MullvadApp {
 impl gpui::Render for MullvadApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.window_scale = window.scale_factor();
+        if !self.ticker_started {
+            self.ticker_started = true;
+            cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(100))
+                        .await;
+                    let cont = this
+                        .update(cx, |this, cx| {
+                            this.tray_tick();
+                            this.idle_map_check(cx);
+                        })
+                        .is_ok();
+                    if !cont {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
         self.settle_map_animation();
         if self.map_anim.is_some() {
             window.request_animation_frame();

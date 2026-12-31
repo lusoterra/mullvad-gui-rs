@@ -43,6 +43,12 @@ pub struct GuiSettings {
     /// equivalent, so it stays unknown-field-compatible both ways.
     #[serde(rename = "use3dGlobe")]
     pub use_3d_globe: bool,
+    /// Last GeoIP location reported while disconnected (the user's real
+    /// location), persisted so the hop arc and the disconnected marker
+    /// work even when the app launches already connected. Mirrors
+    /// Android's last-known disconnected location.
+    #[serde(rename = "lastKnownLocation")]
+    pub last_known_location: Option<(f64, f64)>,
 
     /// Any fields we do not model yet, kept so a downgrade to the Electron
     /// app (or a future version of this one) does not lose data.
@@ -66,6 +72,7 @@ impl Default for GuiSettings {
             completed_settings_migrations: Vec::new(),
             animate_map: true,
             use_3d_globe: true,
+            last_known_location: None,
             extra: BTreeMap::new(),
         }
     }
