@@ -497,7 +497,7 @@ impl MullvadApp {
                         )
                         .child(
                             div()
-                                .id(format!("dns-del-{a}"))
+                                .id(sid(&format!("dns-del-{a}")))
                                 .cursor_pointer()
                                 .child(icon("icon-remove-circle", px(20.)).text_color(rgb(RED)))
                                 .on_mouse_up(
@@ -535,7 +535,7 @@ impl MullvadApp {
                 .child(div().flex_1().child(self.custom_dns_input.clone()))
                 .child(
                     div()
-                        .id("dns-add")
+                        .id(sid("dns-add"))
                         .px(px(14.))
                         .py(px(9.))
                         .rounded(px(4.))
@@ -737,7 +737,7 @@ impl MullvadApp {
                 .child(div().flex_1().child(self.mtu_input.clone()))
                 .child(
                     div()
-                        .id("mtu-save")
+                        .id(sid("mtu-save"))
                         .px(px(14.))
                         .py(px(9.))
                         .rounded(px(4.))
@@ -1236,7 +1236,7 @@ impl MullvadApp {
                     .child(div().flex_1().child(row))
                     .child(
                         div()
-                            .id(format!("obf-port-{label}"))
+                            .id(sid(&format!("obf-port-{label}")))
                             .px(px(8.))
                             .cursor_pointer()
                             .child(icon("icon-chevron-right", px(20.)).text_color(text_secondary()))
@@ -1505,7 +1505,7 @@ impl MullvadApp {
             };
             row = row.child(
                 div()
-                    .id(format!("split-launch-{}", app.id))
+                    .id(sid(&format!("split-launch-{}", app.id)))
                     .absolute()
                     .right(px(8.))
                     .top_0()
@@ -1644,7 +1644,7 @@ impl MullvadApp {
                     )
                     .child(
                         div()
-                            .id(format!("split-remove-{pid}"))
+                            .id(sid(&format!("split-remove-{pid}")))
                             .px(px(10.))
                             .py(px(6.))
                             .rounded(px(4.))
@@ -1752,7 +1752,7 @@ impl MullvadApp {
                                 if !is_current {
                                     btns.push(
                                         div()
-                                            .id(format!("api-use-{mid}"))
+                                            .id(sid(&format!("api-use-{mid}")))
                                             .cursor_pointer()
                                             .text_color(rgb(CHALK))
                                             .child(self.tr("Use"))
@@ -1770,7 +1770,7 @@ impl MullvadApp {
                                 let mid2 = method.get_id();
                                 btns.push(
                                     div()
-                                        .id(format!("api-test-{mid2}"))
+                                        .id(sid(&format!("api-test-{mid2}")))
                                         .cursor_pointer()
                                         .text_color(rgb(CHALK))
                                         .child(self.tr("Test"))
@@ -1789,7 +1789,7 @@ impl MullvadApp {
                                     let m_clone = method.clone();
                                     btns.push(
                                         div()
-                                            .id(format!("api-edit-{mid3}"))
+                                            .id(sid(&format!("api-edit-{mid3}")))
                                             .cursor_pointer()
                                             .text_color(rgb(CHALK))
                                             .child(self.tr("Edit"))
@@ -1806,7 +1806,7 @@ impl MullvadApp {
                                     let mid4 = method.get_id();
                                     btns.push(
                                         div()
-                                            .id(format!("api-del-{mid4}"))
+                                            .id(sid(&format!("api-del-{mid4}")))
                                             .cursor_pointer()
                                             .text_color(rgb(RED))
                                             .child(self.tr("Delete"))
@@ -2176,7 +2176,7 @@ impl MullvadApp {
                             .into_any_element()
                     } else {
                         div()
-                            .id(format!("remove-device-{did}"))
+                            .id(sid(&format!("remove-device-{did}")))
                             .px(px(10.))
                             .py(px(6.))
                             .rounded(px(4.))
@@ -2510,7 +2510,7 @@ impl MullvadApp {
                 .child(div().flex_1().child(add_override_input))
                 .child(
                     div()
-                        .id("override-add")
+                        .id(sid("override-add"))
                         .px(px(14.))
                         .py(px(9.))
                         .rounded(px(4.))
@@ -2705,7 +2705,7 @@ impl MullvadApp {
             .into_any_element(),
             (divider()).into_any_element(),
             (div()
-                .id("support-faq")
+                .id(sid("support-faq"))
                 .w_full()
                 .flex()
                 .flex_row()
@@ -2726,7 +2726,7 @@ impl MullvadApp {
             .into_any_element(),
             (divider()).into_any_element(),
             (div()
-                .id("support-community")
+                .id(sid("support-community"))
                 .w_full()
                 .flex()
                 .flex_row()
@@ -2782,7 +2782,7 @@ impl MullvadApp {
         if self.problem_report_id.is_some() {
             children.push(
                 div()
-                    .id("problem-view-log")
+                    .id(sid("problem-view-log"))
                     .w_full()
                     .rounded(px(6.))
                     .bg(rgb(BLUE_10))

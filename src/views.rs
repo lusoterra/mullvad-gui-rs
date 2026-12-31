@@ -129,7 +129,7 @@ impl MullvadApp {
     /// Scrollable page body used by most screens.
     pub fn page(&self, children: Vec<AnyElement>) -> AnyElement {
         let mut col = div()
-            .id("page-scroll")
+            .id(sid("page-scroll"))
             .flex_1()
             .overflow_y_scroll()
             .track_scroll(&self.scroll);
@@ -271,7 +271,7 @@ impl MullvadApp {
                 let acc_clone = acc.clone();
                 children.push(
                     div()
-                        .id(format!("hist-{acc}"))
+                        .id(sid(&format!("hist-{acc}")))
                         .py(px(8.))
                         .px(px(4.))
                         .text_size(px(14.))
@@ -342,7 +342,7 @@ impl MullvadApp {
             children.push(div().h(px(8.)).into_any_element());
             children.push(
                 div()
-                    .id("clear-history")
+                    .id(sid("clear-history"))
                     .flex()
                     .justify_center()
                     .py(px(8.))
@@ -779,7 +779,7 @@ impl MullvadApp {
                 });
             }
             div()
-                .id("world-map")
+                .id(sid("world-map"))
                 .relative()
                 .flex_1()
                 .overflow_hidden()
@@ -822,7 +822,7 @@ impl MullvadApp {
                 )))
         } else {
             div()
-                .id("world-map")
+                .id(sid("world-map"))
                 .relative()
                 .flex_1()
                 .overflow_hidden()
@@ -933,7 +933,7 @@ impl MullvadApp {
             // down chevron; click anywhere on it to expand the panel.
             panel_children.push(
                 div()
-                    .id("panel-strip")
+                    .id(sid("panel-strip"))
                     .w_full()
                     .flex()
                     .flex_row()
@@ -986,7 +986,7 @@ impl MullvadApp {
                 )))
                 .child(
                     div()
-                        .id("reconnect-btn")
+                        .id(sid("reconnect-btn"))
                         .w(px(38.))
                         .h(px(38.))
                         .rounded(px(4.))
@@ -1053,7 +1053,7 @@ impl MullvadApp {
                 )
                 .child(
                     div()
-                        .id("panel-toggle")
+                        .id(sid("panel-toggle"))
                         .cursor_pointer()
                         .child(
                             icon(
@@ -1278,7 +1278,7 @@ impl MullvadApp {
                 )))
                 .child(
                     div()
-                        .id("reconnect-btn")
+                        .id(sid("reconnect-btn"))
                         .w(px(38.))
                         .h(px(38.))
                         .rounded(px(4.))
@@ -1422,7 +1422,7 @@ impl MullvadApp {
                     .child(div().flex_1().child(self.custom_list_name_input.clone()))
                     .child(
                         div()
-                            .id("create-list-confirm")
+                            .id(sid("create-list-confirm"))
                             .px(px(12.))
                             .py(px(8.))
                             .rounded(px(4.))
@@ -1555,7 +1555,7 @@ impl MullvadApp {
                         // Edit toggle
                         row_children.push(
                             div()
-                                .id(format!("edit-list-{id:?}"))
+                                .id(sid(&format!("edit-list-{id:?}")))
                                 .px(px(8.))
                                 .py(px(6.))
                                 .text_size(px(13.))
@@ -1583,7 +1583,7 @@ impl MullvadApp {
                         // Delete
                         row_children.push(
                             div()
-                                .id(format!("del-list-{id:?}"))
+                                .id(sid(&format!("del-list-{id:?}")))
                                 .cursor_pointer()
                                 .child(icon("icon-trash", px(18.)).text_color(text_secondary()))
                                 .on_mouse_up(
@@ -1612,7 +1612,7 @@ impl MullvadApp {
 
             children.push(
                 div()
-                    .id("new-custom-list")
+                    .id(sid("new-custom-list"))
                     .py(px(10.))
                     .flex()
                     .flex_row()
@@ -1681,7 +1681,7 @@ impl MullvadApp {
             // Expand/collapse toggle (chevron on the right side of the row).
             let code2 = code.clone();
             let toggle = div()
-                .id(format!("expand-{code}"))
+                .id(sid(&format!("expand-{code}")))
                 .px(px(8.))
                 .cursor_pointer()
                 .child(
@@ -1772,7 +1772,7 @@ impl MullvadApp {
                         );
                         children.push(
                             div()
-                                .id(format!("toggle-city-{}-{}", country.code, city.code))
+                                .id(sid(&format!("toggle-city-{}-{}", country.code, city.code)))
                                 .ml(px(16.))
                                 .py(px(6.))
                                 .px(px(12.))
@@ -1898,7 +1898,7 @@ impl MullvadApp {
         F: Fn(&mut MullvadApp, &mut Context<MullvadApp>) + 'static,
     {
         let mut row = div()
-            .id(format!("loc-{label}"))
+            .id(sid(&format!("loc-{label}")))
             .w_full()
             .flex()
             .flex_row()
@@ -2093,7 +2093,7 @@ impl MullvadApp {
                 )
                 .child(
                     div()
-                        .id("acc-manage-devices")
+                        .id(sid("acc-manage-devices"))
                         .text_size(px(14.))
                         .text_color(rgb(WHITE))
                         .underline()
@@ -2190,7 +2190,7 @@ impl MullvadApp {
                 .gap(px(10.))
                 .children(vec![
                     div()
-                        .id("buy-more")
+                        .id(sid("buy-more"))
                         .w_full()
                         .h(px(46.))
                         .rounded(px(4.))
@@ -2414,7 +2414,7 @@ impl MullvadApp {
             .into_any_element(),
             (div().h(px(12.))).into_any_element(),
             (div()
-                .id("created-copy")
+                .id(sid("created-copy"))
                 .w_full()
                 .rounded(px(6.))
                 .bg(rgb(BLUE_10))

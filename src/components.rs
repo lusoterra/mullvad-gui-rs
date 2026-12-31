@@ -12,6 +12,34 @@ use crate::theme::*;
 
 pub type Handler = Box<dyn Fn(&mut MullvadApp, &mut Window, &mut Context<MullvadApp>) + 'static>;
 
+thread_local! {
+    /// Active element-id scopes (a stack, though at most one is used:
+    /// rendering the outgoing screen during a slide transition).
+    static ID_SCOPES: std::cell::RefCell<Vec<&'static str>> =
+        std::cell::RefCell::new(Vec::new());
+}
+
+/// Scope an element id: while a screen transition renders BOTH screens,
+/// ids are namespaced so the outgoing screen never shares stateful
+/// element ids with the incoming one (shared ids make hover/press state
+/// flicker between the two layers).
+pub fn sid(id: &str) -> String {
+    ID_SCOPES.with(|s| match s.borrow().last() {
+        Some(scope) => format!("{scope}-{id}"),
+        None => id.to_string(),
+    })
+}
+
+pub fn push_id_scope(scope: &'static str) {
+    ID_SCOPES.with(|s| s.borrow_mut().push(scope));
+}
+
+pub fn pop_id_scope() {
+    ID_SCOPES.with(|s| {
+        s.borrow_mut().pop();
+    });
+}
+
 pub fn handler<F>(f: F) -> Handler
 where
     F: Fn(&mut MullvadApp, &mut Window, &mut Context<MullvadApp>) + 'static,
@@ -35,7 +63,7 @@ pub fn icon_btn(
     on_click: Handler,
 ) -> AnyElement {
     div()
-        .id(name.to_string())
+        .id(sid(name))
         .size(px(32.))
         .flex()
         .items_center()
@@ -74,7 +102,7 @@ pub fn button(
         BtnKind::Green => (GREEN, GREEN_80, WHITE),
     };
     let mut el = div()
-        .id(id.to_string())
+        .id(sid(id))
         .w_full()
         .h(px(46.))
         .rounded(px(4.))
@@ -123,7 +151,7 @@ pub fn button_sm(
         BtnKind::Green => (GREEN, GREEN_80, WHITE),
     };
     let mut el = div()
-        .id(id.to_string())
+        .id(sid(id))
         .w_full()
         .h(px(42.))
         .rounded(px(4.))
@@ -207,7 +235,7 @@ pub fn switch(
         )
         .child(knob);
     let mut el = div()
-        .id(id.to_string())
+        .id(sid(id))
         .w(px(48.))
         .h(px(26.))
         .rounded_full()
@@ -264,7 +292,7 @@ pub fn setting_row(
     cx: &mut Context<MullvadApp>,
 ) -> Stateful<Div> {
     let mut row = div()
-        .id(id.to_string())
+        .id(sid(id))
         .w_full()
         .flex()
         .flex_row()
@@ -311,7 +339,7 @@ pub fn nav_card_row(
     target: Screen,
 ) -> AnyElement {
     div()
-        .id(id.to_string())
+        .id(sid(id))
         .w_full()
         .rounded(px(8.))
         .bg(rgb(BLUE_20))
@@ -365,7 +393,7 @@ pub fn nav_group_row(
     target: Screen,
 ) -> AnyElement {
     div()
-        .id(id.to_string())
+        .id(sid(id))
         .w_full()
         .rounded(px(6.))
         .hover(|s| s.bg(a(WHITE, 0.04)))
@@ -512,7 +540,7 @@ pub fn pill(
     on_click: Option<Handler>,
 ) -> AnyElement {
     let mut el = div()
-        .id(id.to_string())
+        .id(sid(id))
         .px(px(8.))
         .py(px(2.))
         .rounded_full()

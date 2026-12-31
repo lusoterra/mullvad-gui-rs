@@ -483,7 +483,14 @@ impl MullvadApp {
 
     pub fn navigate(&mut self, target: Screen, cx: &mut Context<Self>) {
         self.nav_serial += 1;
-        self.nav_kind = NavKind::Push;
+        // First-level destinations (from the main menu) slide up from
+        // the bottom, like the official client's `show` transition;
+        // horizontal push/pop is for sub-menus only.
+        self.nav_kind = if matches!(self.screen, Screen::Main | Screen::Launch | Screen::Login) {
+            NavKind::Show
+        } else {
+            NavKind::Push
+        };
         self.nav_start = Instant::now();
         self.nav_prev = if target != self.screen && !cx.reduce_motion() {
             Some(self.screen.clone())
@@ -1898,6 +1905,13 @@ impl gpui::Render for MullvadApp {
                     },
                 )
                 .child(self.render_screen_for(current, cx));
+            // Namespace the outgoing screen's element ids for the
+            // duration of the slide: both screens render simultaneously,
+            // and shared stateful ids (page containers, rows, buttons)
+            // made hover/press state flicker between the layers.
+            crate::components::push_id_scope("nav-old");
+            let prev_el = self.render_screen_for(prev_screen, cx);
+            crate::components::pop_id_scope();
             let old_el = div()
                 .absolute()
                 .w(px(win_w))
@@ -1907,7 +1921,7 @@ impl gpui::Render for MullvadApp {
                     Animation::new(nav_dur).with_easing(ease_in_out),
                     move |el, delta| el.left(px(old_to.0 * delta)).top(px(old_to.1 * delta)),
                 )
-                .child(self.render_screen_for(prev_screen, cx));
+                .child(prev_el);
             let mut wrap = div().size_full().relative();
             if old_front {
                 wrap = wrap.child(new_el).child(old_el);
