@@ -254,6 +254,12 @@ pub struct MullvadApp {
     pub map_anim: Option<MapAnim>,
     pub map_drag: Option<(Point<Pixels>, f64, f64)>,
     pub map_bounds: Option<Bounds<Pixels>>,
+    /// Smooth-scroll goal camera: wheel events move the goal, render
+    /// damps the actual camera toward it (exponential, frame-driven).
+    pub goal_lat: f64,
+    pub goal_lon: f64,
+    pub goal_zoom: f64,
+    pub smoothing_last: Instant,
     /// Last GeoIP location reported while disconnected (the user's real
     /// location); the start of the hop chain on the 3D globe, mirroring
     /// Android's `offlineLocation`.
@@ -400,6 +406,10 @@ impl MullvadApp {
             map_anim: None,
             map_drag: None,
             map_bounds: None,
+            goal_lat: 0.0,
+            goal_lon: 0.0,
+            goal_zoom: 1.0,
+            smoothing_last: Instant::now(),
             offline_location,
             globe_last: None,
             globe_cache: None,
@@ -839,6 +849,12 @@ impl MullvadApp {
 
     // ---------- Map camera ----------
 
+    pub fn sync_goal(&mut self) {
+        self.goal_lat = self.map_center_lat;
+        self.goal_lon = self.map_center_lon;
+        self.goal_zoom = self.map_zoom;
+    }
+
     pub fn effective_camera(&self) -> (f64, f64, f64) {
         if let Some(a) = &self.map_anim {
             let elapsed = a.start.elapsed().as_millis() as f64;
@@ -855,6 +871,9 @@ impl MullvadApp {
 
     pub fn map_go_to(&mut self, lat: f64, lon: f64, zoom: f64, cx: &mut Context<Self>) {
         self.touch_map();
+        self.goal_lat = lat;
+        self.goal_lon = lon;
+        self.goal_zoom = zoom;
         let (from_lat, from_lon, from_zoom) = self.effective_camera();
         if cx.reduce_motion() || !self.gui.animate_map {
             self.map_center_lat = lat;
@@ -901,6 +920,7 @@ impl MullvadApp {
             self.map_center_lon = lon;
             self.map_zoom = a.to_zoom;
             self.map_anim = None;
+            self.sync_goal();
         }
     }
 
@@ -917,10 +937,10 @@ impl MullvadApp {
         if self.use_globe() {
             // Wheel up (dy > 0) zooms in: shrink the camera distance.
             let factor = (1.0 + dy as f64 * 0.08).clamp(0.5, 2.0);
-            let (clat, clon, cz) = self.effective_camera();
+            let (clat, clon, cz) = (self.goal_lat, self.goal_lon, self.goal_zoom);
             let new_zoom = (cz * factor).clamp(1.0, 14.0);
-            self.map_center_lat = clat;
-            self.map_center_lon = clon;
+            self.goal_lat = clat;
+            self.goal_lon = clon;
             // Keep the surface point under the cursor anchored (one
             // iteration: shift the center by the lat/lon drift the zoom
             // change introduces at the cursor pixel).
@@ -939,19 +959,19 @@ impl MullvadApp {
                     old_cam.unproject(ev.position, b, crate::map::CENTER_Y_FRAC),
                     new_cam.unproject(ev.position, b, crate::map::CENTER_Y_FRAC),
                 ) {
-                    self.map_center_lat = (clat + (p.0 - q.0)).clamp(-85.0, 85.0);
+                    self.goal_lat = (clat + (p.0 - q.0)).clamp(-85.0, 85.0);
                     let dlon = ((p.1 - q.1 + 540.0) % 360.0) - 180.0;
-                    self.map_center_lon = clon + dlon;
+                    self.goal_lon = clon + dlon;
                 }
             }
-            self.map_zoom = new_zoom;
+            self.goal_zoom = new_zoom;
             cx.notify();
             return;
         }
         // GPUI scroll delta: positive = scroll up (both X11 and Wayland
         // backends), so wheel-up (dy > 0) zooms in.
         let factor = (1.0 + dy as f64 * 0.08).clamp(0.5, 2.0);
-        let (clat, clon, cz) = self.effective_camera();
+        let (clat, clon, cz) = (self.goal_lat, self.goal_lon, self.goal_zoom);
         let new_zoom = (cz * factor).clamp(1.0, 14.0);
         // Zoom toward the cursor when we know the map bounds.
         if let Some(b) = self.map_bounds {
@@ -965,13 +985,13 @@ impl MullvadApp {
             let scale_y_new = b.size.height / 180.0 * new_zoom as f32;
             let nlon = clon as f32 + dlon - f32::from(ev.position.x - cx0) / f32::from(scale_x_new);
             let nlat = clat as f32 + dlat + f32::from(ev.position.y - cy0) / f32::from(scale_y_new);
-            self.map_center_lon = ((nlon as f64 + 540.0) % 360.0) - 180.0;
-            self.map_center_lat = (nlat as f64).clamp(-80.0, 80.0);
+            self.goal_lon = ((nlon as f64 + 540.0) % 360.0) - 180.0;
+            self.goal_lat = (nlat as f64).clamp(-80.0, 80.0);
         } else {
-            self.map_center_lat = clat;
-            self.map_center_lon = clon;
+            self.goal_lat = clat;
+            self.goal_lon = clon;
         }
-        self.map_zoom = new_zoom;
+        self.goal_zoom = new_zoom;
         cx.notify();
     }
 
@@ -1064,6 +1084,7 @@ impl MullvadApp {
                     let (lat, lon) = crate::globe::vec3_to_lat_lon(rotated);
                     self.map_center_lat = lat.clamp(-85.0, 85.0);
                     self.map_center_lon = lon;
+                    self.sync_goal();
                 }
             }
             cx.notify();
@@ -1080,6 +1101,7 @@ impl MullvadApp {
                 - 180.0;
         self.map_center_lat =
             (start_lat + f32::from((ev.position.y - start.y) / scale_y) as f64).clamp(-80.0, 80.0);
+        self.sync_goal();
         cx.notify();
     }
 
@@ -1582,6 +1604,7 @@ impl MullvadApp {
                                 self.map_center_lat = gloc.latitude;
                                 self.map_center_lon = gloc.longitude;
                                 self.map_zoom = 5.0;
+                                self.sync_goal();
                             }
                         }
                     }
@@ -1623,6 +1646,7 @@ impl MullvadApp {
                                 self.map_center_lat = la;
                                 self.map_center_lon = lo;
                                 self.map_zoom = 4.0;
+                                self.sync_goal();
                             }
                         }
                         if prev_connected || was_connecting {
@@ -1758,6 +1782,29 @@ impl gpui::Render for MullvadApp {
             .detach();
         }
         self.settle_map_animation();
+        // Smooth wheel scrolling: damp the rendered camera toward the
+        // goal (exponential decay, ~70ms time constant).
+        if self.map_anim.is_none() && self.map_drag.is_none() {
+            let dt = self.smoothing_last.elapsed().as_secs_f32();
+            self.smoothing_last = Instant::now();
+            let dlon = ((self.goal_lon - self.map_center_lon + 540.0) % 360.0) - 180.0;
+            let done = (self.goal_lat - self.map_center_lat).abs() < 0.002
+                && dlon.abs() < 0.002
+                && (self.goal_zoom - self.map_zoom).abs() < 0.001;
+            if done {
+                self.map_center_lat = self.goal_lat;
+                self.map_center_lon = ((self.goal_lon + 540.0) % 360.0) - 180.0;
+                self.map_zoom = self.goal_zoom;
+            } else {
+                let f = 1.0 - (-dt * 14.0).exp();
+                self.map_center_lat += (self.goal_lat - self.map_center_lat) * f as f64;
+                self.map_center_lon += dlon * f as f64;
+                let lz = self.map_zoom.ln()
+                    + (self.goal_zoom.ln() - self.map_zoom.ln()) * f as f64;
+                self.map_zoom = lz.exp();
+                window.request_animation_frame();
+            }
+        }
         if self.map_anim.is_some()
             || matches!(
                 self.tunnel_state,
