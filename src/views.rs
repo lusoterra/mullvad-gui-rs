@@ -115,14 +115,8 @@ impl MullvadApp {
             Screen::ApiAccessMethods => self.api_access_methods_view(cx),
             Screen::EditApiAccessMethod => self.edit_api_access_view(cx),
             Screen::ManageDevices => self.manage_devices_view(cx),
-            Screen::AppInfo => self.app_info_view(cx),
-            Screen::Changelog => self.changelog_view(cx),
-            Screen::AppUpgrade => self.app_upgrade_view(cx),
             Screen::SettingsImport => self.settings_import_view(cx),
             Screen::SettingsTextImport => self.settings_text_import_view(cx),
-            Screen::Support => self.support_view(cx),
-            Screen::ProblemReport => self.problem_report_view(cx),
-            Screen::Debug => self.debug_view(cx),
             Screen::MigratedSettings => self.migrated_settings_view(cx),
         }
     }

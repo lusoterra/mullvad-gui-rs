@@ -278,55 +278,9 @@ pub fn find_bin(name: &str) -> Option<PathBuf> {
 /// Collect and send a problem report using the daemon package's
 /// `mullvad-problem-report` tool, mirroring the Electron app's flow.
 /// Returns (report id, log file path). Blocking: call off the UI thread.
-pub fn send_problem_report(email: &str, message: &str) -> Result<(String, PathBuf), String> {
-    let bin = find_bin("mullvad-problem-report")
-        .ok_or_else(|| "mullvad-problem-report binary not found".to_string())?;
-    let id = uuid::Uuid::new_v4().to_string();
-    let report_path = std::env::temp_dir().join(format!("{id}.log"));
-
-    let collect = Command::new(&bin)
-        .args(["collect", "--output"])
-        .arg(&report_path)
-        .args(["--redact", email])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .output()
-        .map_err(|e| format!("Failed to run mullvad-problem-report collect: {e}"))?;
-    if !collect.status.success() {
-        return Err(format!(
-            "Log collection failed: {}",
-            String::from_utf8_lossy(&collect.stderr).trim()
-        ));
-    }
-
-    let send = Command::new(&bin)
-        .args(["send", "--email", email, "--message", message, "--report"])
-        .arg(&report_path)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .output()
-        .map_err(|e| format!("Failed to run mullvad-problem-report send: {e}"))?;
-    if !send.status.success() {
-        return Err(format!(
-            "Sending failed: {}",
-            String::from_utf8_lossy(&send.stderr).trim()
-        ));
-    }
-    Ok((id, report_path))
-}
-
 pub fn open_url(url: &str) {
     let _ = Command::new("xdg-open")
         .arg(url)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn();
-}
-
-pub fn open_path(path: &Path) {
-    let _ = Command::new("xdg-open")
-        .arg(path)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())

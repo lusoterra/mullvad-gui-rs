@@ -22,7 +22,6 @@ use mullvad_types::relay_constraints::{
 use mullvad_types::relay_list::RelayList;
 use mullvad_types::settings::Settings;
 use mullvad_types::states::TunnelState;
-use mullvad_types::version::AppVersionInfo;
 use mullvad_types::wireguard::PublicKey;
 
 use crate::daemon::{CmdTx, DaemonCmd, LoginError, UiEvent};
@@ -62,14 +61,8 @@ pub enum Screen {
     ApiAccessMethods,
     EditApiAccessMethod,
     ManageDevices,
-    AppInfo,
-    Changelog,
-    AppUpgrade,
     SettingsImport,
     SettingsTextImport,
-    Support,
-    ProblemReport,
-    Debug,
     MigratedSettings,
 }
 
@@ -104,14 +97,8 @@ impl Screen {
             | Screen::ApiAccessMethods
             | Screen::EditApiAccessMethod
             | Screen::ManageDevices
-            | Screen::AppInfo
-            | Screen::Changelog
-            | Screen::AppUpgrade
             | Screen::SettingsImport
-            | Screen::SettingsTextImport
-            | Screen::Support
-            | Screen::ProblemReport
-            | Screen::Debug => Screen::Settings,
+            | Screen::SettingsTextImport => Screen::Settings,
         }
     }
 
@@ -145,14 +132,8 @@ impl Screen {
             Screen::ApiAccessMethods => "API access methods",
             Screen::EditApiAccessMethod => "API access method",
             Screen::ManageDevices => "Manage devices",
-            Screen::AppInfo => "App info",
-            Screen::Changelog => "What's new",
-            Screen::AppUpgrade => "Update available",
             Screen::SettingsImport => "Server IP override",
             Screen::SettingsTextImport => "Import settings",
-            Screen::Support => "Support",
-            Screen::ProblemReport => "Problem report",
-            Screen::Debug => "Developer tools",
             Screen::MigratedSettings => "Settings migrated",
         }
     }
@@ -173,8 +154,6 @@ pub struct MullvadApp {
     pub tunnel_state: Option<TunnelState>,
     pub settings: Option<Settings>,
     pub relay_list: Option<RelayList>,
-    pub version_info: Option<AppVersionInfo>,
-    pub daemon_version: String,
     pub device_state: DeviceState,
     pub account_history: Vec<String>,
     pub account_data: Option<AccountData>,
@@ -209,17 +188,14 @@ pub struct MullvadApp {
     pub voucher_result: Option<VoucherSubmission>,
     pub created_account: Option<String>,
 
+    // Settings JSON export (shown in the import view)
+    pub exported_json: Option<String>,
+
     // Split tunneling (Linux)
     pub desktop_apps: Vec<DesktopApp>,
     pub desktop_apps_loaded: bool,
     pub excluded_pids: Vec<i32>,
 
-    // Problem report / debug / upgrade
-    pub problem_report_id: Option<String>,
-    pub problem_report_log_path: Option<std::path::PathBuf>,
-    pub logs: Vec<String>,
-    pub upgrade_progress: Option<String>,
-    pub exported_json: Option<String>,
 
     // Text inputs
     pub login_input: Entity<TextInput>,
@@ -233,8 +209,6 @@ pub struct MullvadApp {
     pub api_port_input: Entity<TextInput>,
     pub api_username_input: Entity<TextInput>,
     pub api_password_input: Entity<TextInput>,
-    pub problem_email_input: Entity<TextInput>,
-    pub problem_msg_input: Entity<TextInput>,
     pub import_text_input: Entity<TextInput>,
     pub override_input: Entity<TextInput>,
     pub split_search_input: Entity<TextInput>,
@@ -361,8 +335,6 @@ impl MullvadApp {
             tunnel_state: None,
             settings: None,
             relay_list: None,
-            version_info: None,
-            daemon_version: String::new(),
             device_state: DeviceState::LoggedOut,
             account_history: Vec::new(),
             account_data: None,
@@ -382,6 +354,7 @@ impl MullvadApp {
             api_proxy_kind: 1,
             api_cipher: String::new(),
             devices: Vec::new(),
+            exported_json: None,
             api_methods: Vec::new(),
             current_api_method_id: None,
             editing_api_method_id: None,
@@ -393,11 +366,6 @@ impl MullvadApp {
             desktop_apps: Vec::new(),
             desktop_apps_loaded: false,
             excluded_pids: Vec::new(),
-            problem_report_id: None,
-            problem_report_log_path: None,
-            logs: Vec::new(),
-            upgrade_progress: None,
-            exported_json: None,
             login_input: input(cx, "Account number"),
             voucher_input: input(cx, "Voucher code"),
             location_search_input: input(cx, "Search"),
@@ -409,8 +377,6 @@ impl MullvadApp {
             api_port_input: input(cx, "Port"),
             api_username_input: input(cx, "Username (Shadowsocks)"),
             api_password_input: input(cx, "Password (Shadowsocks)"),
-            problem_email_input: input(cx, "Email address"),
-            problem_msg_input: input(cx, "Describe the problem…"),
             import_text_input: input(cx, "Paste settings JSON"),
             override_input: input(cx, "hostname:ipv4,ipv6"),
             split_search_input: input(cx, "Search applications"),
@@ -596,12 +562,6 @@ impl MullvadApp {
                     .detach();
                 }
             }
-            Screen::Debug => {
-                self.send(DaemonCmd::StartLogStream);
-            }
-            Screen::AppUpgrade => {
-                self.send(DaemonCmd::StartAppUpgradeEvents);
-            }
             Screen::VpnSettings => {
                 if let Some(mtu) = self
                     .settings
@@ -637,9 +597,6 @@ impl MullvadApp {
                 }
             }
             _ => {}
-        }
-        if self.screen != Screen::Debug {
-            self.send(DaemonCmd::StopLogStream);
         }
     }
 
@@ -1658,9 +1615,6 @@ impl MullvadApp {
             UiEvent::ShadowsocksCiphers(list) => {
                 self.shadowsocks_ciphers = list;
             }
-            UiEvent::DaemonVersion(v) => {
-                self.daemon_version = v;
-            }
             UiEvent::WwwAuthToken(Ok(token)) => {
                 crate::linux::open_url(&format!("https://mullvad.net/account/?token={token}"));
             }
@@ -1678,15 +1632,6 @@ impl MullvadApp {
                     self.migration_pending = true;
                     self.navigate(Screen::MigratedSettings, cx);
                     return;
-                }
-            }
-            UiEvent::AppUpgradeProgress(text) => {
-                self.upgrade_progress = Some(text);
-            }
-            UiEvent::LogLine(line) => {
-                self.logs.push(line);
-                if self.logs.len() > 500 {
-                    self.logs.drain(..self.logs.len() - 500);
                 }
             }
             UiEvent::CommandError(msg) => {
@@ -1840,8 +1785,9 @@ impl MullvadApp {
             DaemonEvent::RelayList(list) => {
                 self.relay_list = Some(list);
             }
-            DaemonEvent::AppVersionInfo(info) => {
-                self.version_info = Some(info);
+            DaemonEvent::AppVersionInfo(_) => {
+                // Not surfaced: this is a thin client, not the app
+                // distribution (no App info / upgrade screens).
             }
             DaemonEvent::Device(dev_event) => {
                 self.device_state = dev_event.new_state;

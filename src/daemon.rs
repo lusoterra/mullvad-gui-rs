@@ -47,7 +47,6 @@ pub enum DaemonCmd {
     SetAllowLan(bool),
     SetLockdownMode(bool),
     SetAutoConnect(bool),
-    SetShowBetaReleases(bool),
     SetEnableIpv6(bool),
     SetUserspaceWireguard(bool),
     SetQuantumResistant(QuantumResistantState),
@@ -83,14 +82,8 @@ pub enum DaemonCmd {
     GetSplitTunnelProcesses,
     RemoveSplitTunnelProcess(i32),
     ClearMigrationMessage,
-    FetchVersionInfo,
     GetWwwAuthToken,
-    StartAppUpgradeEvents,
-    AppUpgrade,
-    AppUpgradeAbort,
     RefreshSnapshot,
-    StartLogStream,
-    StopLogStream,
 }
 
 #[derive(Debug)]
@@ -119,11 +112,8 @@ pub enum UiEvent {
     SplitProcesses(Result<Vec<i32>, String>),
     ExportedJsonSettings(Result<String, String>),
     ShadowsocksCiphers(Vec<String>),
-    DaemonVersion(String),
     WwwAuthToken(Result<String, String>),
     MigrationPending(bool),
-    AppUpgradeProgress(String),
-    LogLine(String),
     /// A fire-and-forget command failed; `context` names the operation.
     CommandError(String),
 }
@@ -173,12 +163,6 @@ async fn send_snapshot(
     }
     if let Ok(list) = client.get_relay_locations().await {
         let _ = event_tx.send(UiEvent::Daemon(DaemonEvent::RelayList(list)));
-    }
-    if let Ok(info) = client.get_version_info().await {
-        let _ = event_tx.send(UiEvent::Daemon(DaemonEvent::AppVersionInfo(info)));
-    }
-    if let Ok(v) = client.get_current_version().await {
-        let _ = event_tx.send(UiEvent::DaemonVersion(v));
     }
     if let Ok(device) = client.get_device().await {
         let _ = event_tx.send(UiEvent::Daemon(DaemonEvent::Device(
@@ -252,8 +236,6 @@ async fn run(
             }
         };
 
-        let mut log_task: Option<tokio::task::JoinHandle<()>> = None;
-        let mut upgrade_task: Option<tokio::task::JoinHandle<()>> = None;
 
         // Inner loop: multiplex daemon events and UI commands.
         loop {
@@ -267,8 +249,6 @@ async fn run(
                             let _ = event_tx.send(UiEvent::DaemonDisconnected(format!(
                                 "Daemon event stream error: {e}"
                             )));
-                            if let Some(t) = log_task.take() { t.abort(); }
-                            if let Some(t) = upgrade_task.take() { t.abort(); }
                             continue 'reconnect;
                         }
                         None => {
@@ -281,7 +261,7 @@ async fn run(
                 }
                 cmd = cmd_rx.recv() => {
                     let Some(cmd) = cmd else { return };
-                    match execute(&mut client, cmd, &event_tx, &mut log_task, &mut upgrade_task).await {
+                    match execute(&mut client, cmd, &event_tx).await {
                         Ok(()) => {}
                         Err(conn_lost) if conn_lost => {
                             continue 'reconnect;
@@ -301,8 +281,6 @@ async fn execute(
     client: &mut MullvadProxyClient,
     cmd: DaemonCmd,
     event_tx: &mpsc::UnboundedSender<UiEvent>,
-    log_task: &mut Option<tokio::task::JoinHandle<()>>,
-    upgrade_task: &mut Option<tokio::task::JoinHandle<()>>,
 ) -> Result<(), bool> {
     macro_rules! fire {
         ($expr:expr, $ctx:expr) => {
@@ -405,9 +383,6 @@ async fn execute(
         DaemonCmd::SetAllowLan(v) => fire!(client.set_allow_lan(v), "Allow LAN"),
         DaemonCmd::SetLockdownMode(v) => fire!(client.set_lockdown_mode(v), "Lockdown mode"),
         DaemonCmd::SetAutoConnect(v) => fire!(client.set_auto_connect(v), "Auto-connect"),
-        DaemonCmd::SetShowBetaReleases(v) => {
-            fire!(client.set_show_beta_releases(v), "Beta releases")
-        }
         DaemonCmd::SetEnableIpv6(v) => fire!(client.set_enable_ipv6(v), "Enable IPv6"),
         DaemonCmd::SetUserspaceWireguard(v) => {
             fire!(client.set_userspace_wireguard(v), "Userspace WireGuard")
@@ -578,78 +553,13 @@ async fn execute(
                 Err(false)
             }
         },
-        DaemonCmd::FetchVersionInfo => match client.get_version_info().await {
-            Ok(info) => {
-                let _ = event_tx.send(UiEvent::Daemon(DaemonEvent::AppVersionInfo(info)));
-                Ok(())
-            }
-            Err(e) => {
-                let lost = is_conn_error(&e);
-                let _ = event_tx.send(UiEvent::CommandError(format!(
-                    "Version check failed: {}",
-                    err_string(&e)
-                )));
-                Err(lost)
-            }
-        },
         DaemonCmd::GetWwwAuthToken => {
             let token = raw_www_auth_token().await;
             let _ = event_tx.send(UiEvent::WwwAuthToken(token));
             Ok(())
         }
-        DaemonCmd::StartAppUpgradeEvents => {
-            if upgrade_task.is_none() {
-                let tx = event_tx.clone();
-                *upgrade_task = Some(tokio::spawn(async move {
-                    raw_app_upgrade_events(tx).await;
-                }));
-            }
-            Ok(())
-        }
-        DaemonCmd::AppUpgrade => match raw_app_upgrade().await {
-            Ok(()) => Ok(()),
-            Err(msg) => {
-                let _ = event_tx.send(UiEvent::CommandError(msg));
-                Err(false)
-            }
-        },
-        DaemonCmd::AppUpgradeAbort => {
-            let _ = raw_app_upgrade_abort().await;
-            Ok(())
-        }
         DaemonCmd::RefreshSnapshot => {
             send_snapshot(client, event_tx).await;
-            Ok(())
-        }
-        DaemonCmd::StartLogStream => {
-            if log_task.is_none() {
-                let tx = event_tx.clone();
-                let mut c = client.clone();
-                *log_task = Some(tokio::spawn(async move {
-                    match c.log_listen().await {
-                        Ok(stream) => {
-                            let mut stream = Box::pin(stream);
-                            while let Some(item) = stream.next().await {
-                                match item {
-                                    Ok(line) => {
-                                        if tx.send(UiEvent::LogLine(line)).is_err() {
-                                            break;
-                                        }
-                                    }
-                                    Err(_) => break,
-                                }
-                            }
-                        }
-                        Err(_) => {}
-                    }
-                }));
-            }
-            Ok(())
-        }
-        DaemonCmd::StopLogStream => {
-            if let Some(t) = log_task.take() {
-                t.abort();
-            }
             Ok(())
         }
     }
@@ -707,41 +617,6 @@ async fn raw_shadowsocks_ciphers() -> Vec<String> {
     }
 }
 
-async fn raw_app_upgrade_events(tx: mpsc::UnboundedSender<UiEvent>) {
-    let Some(mut raw) = raw_client().await else {
-        return;
-    };
-    let Ok(resp) = raw.app_upgrade_events_listen(()).await else {
-        return;
-    };
-    let mut stream = resp.into_inner();
-    while let Some(item) = stream.next().await {
-        match item {
-            Ok(ev) => {
-                let _ = tx.send(UiEvent::AppUpgradeProgress(describe_upgrade_event(
-                    &ev.event,
-                )));
-            }
-            Err(_) => break,
-        }
-    }
-}
-
-fn describe_upgrade_event(
-    ev: &Option<mullvad_management_interface::types::app_upgrade_event::Event>,
-) -> String {
-    use mullvad_management_interface::types::app_upgrade_event::Event;
-    match ev {
-        Some(Event::DownloadStarting(_)) => "Downloading update…".into(),
-        Some(Event::DownloadProgress(p)) => format!("Downloading update… {}%", p.progress),
-        Some(Event::UpgradeAborted(_)) => "Upgrade aborted".into(),
-        Some(Event::VerifyingInstaller(_)) => "Verifying installer…".into(),
-        Some(Event::VerifiedInstaller(_)) => "Installer verified".into(),
-        Some(Event::Error(_)) => "Upgrade failed".into(),
-        None => "…".into(),
-    }
-}
-
 async fn raw_www_auth_token() -> Result<String, String> {
     let mut raw = raw_client().await.ok_or("No daemon connection")?;
     let resp = raw
@@ -749,22 +624,6 @@ async fn raw_www_auth_token() -> Result<String, String> {
         .await
         .map_err(|e| format!("{e}"))?;
     Ok(resp.into_inner())
-}
-
-async fn raw_app_upgrade() -> Result<(), String> {
-    let mut raw = raw_client().await.ok_or("No daemon connection")?;
-    raw.app_upgrade(())
-        .await
-        .map_err(|e| format!("App upgrade: {e}"))?;
-    Ok(())
-}
-
-async fn raw_app_upgrade_abort() -> Result<(), String> {
-    let mut raw = raw_client().await.ok_or("No daemon connection")?;
-    raw.app_upgrade_abort(())
-        .await
-        .map_err(|e| format!("App upgrade abort: {e}"))?;
-    Ok(())
 }
 
 // Keep these types referenced (they are part of the public bridge surface).
