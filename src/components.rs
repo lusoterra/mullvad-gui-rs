@@ -355,6 +355,86 @@ pub fn nav_card_row(
         .into_any_element()
 }
 
+/// Flat navigation row for use inside a grouped card (official settings
+/// hub groups related items into one contiguous card).
+pub fn nav_group_row(
+    cx: &mut Context<MullvadApp>,
+    id: &str,
+    title: &str,
+    right_text: Option<String>,
+    target: Screen,
+) -> AnyElement {
+    div()
+        .id(id.to_string())
+        .w_full()
+        .rounded(px(6.))
+        .hover(|s| s.bg(a(WHITE, 0.04)))
+        .px(px(12.))
+        .py(px(13.))
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .cursor_pointer()
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.))
+                .text_size(px(15.))
+                .text_color(rgb(WHITE))
+                .truncate()
+                .child(title.to_string()),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .child(match right_text {
+                    Some(t) => div()
+                        .text_size(px(14.))
+                        .text_color(text_secondary())
+                        .child(t),
+                    None => div(),
+                })
+                .child(icon("icon-chevron-right", px(18.)).text_color(text_secondary())),
+        )
+        .on_mouse_up(
+            MouseButton::Left,
+            cx.listener(move |this, _, _, cx| {
+                this.navigate(target.clone(), cx);
+            }),
+        )
+        .into_any_element()
+}
+
+/// One contiguous rounded card holding grouped rows separated by inset
+/// dividers (official settings hub structure).
+pub fn nav_group(rows: Vec<AnyElement>) -> AnyElement {
+    let mut children: Vec<AnyElement> = Vec::new();
+    for (i, row) in rows.into_iter().enumerate() {
+        if i > 0 {
+            children.push(
+                div()
+                    .mx(px(12.))
+                    .child(divider())
+                    .into_any_element(),
+            );
+        }
+        children.push(row);
+    }
+    div()
+        .w_full()
+        .rounded(px(8.))
+        .bg(rgb(BLUE_20))
+        .px(px(4.))
+        .py(px(4.))
+        .flex()
+        .flex_col()
+        .children(children)
+        .into_any_element()
+}
+
 pub fn nav_row(
     cx: &mut Context<MullvadApp>,
     id: &str,

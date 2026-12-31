@@ -1551,6 +1551,7 @@ impl MullvadApp {
             return self.location_scaffold(cx, children);
         };
 
+        let mut rendered_countries = 0usize;
         for country in &list.countries {
             let country_cities: Vec<_> = country
                 .cities
@@ -1620,10 +1621,25 @@ impl MullvadApp {
                 .child(div().flex_1().child(row))
                 .child(toggle)
                 .into_any_element();
+            if rendered_countries > 0 {
+                children.push(div().h(px(8.)).into_any_element());
+                children.push(divider().into_any_element());
+                children.push(div().h(px(2.)).into_any_element());
+            }
+            rendered_countries += 1;
             children.push(row.into_any_element());
 
             if expanded {
-                for city in country_cities {
+                for (city_idx, city) in country_cities.iter().enumerate() {
+                    if city_idx > 0 {
+                        children.push(
+                            div()
+                                .pl(px(16.))
+                                .pr(px(8.))
+                                .child(divider())
+                                .into_any_element(),
+                        );
+                    }
                     let city_loc = LocationConstraint::Location(
                         GeographicLocationConstraint::City(country.code.clone(), city.code.clone()),
                     );
@@ -1796,7 +1812,7 @@ impl MullvadApp {
             .items_center()
             .justify_between()
             .gap(px(10.))
-            .py(px(10.))
+            .py(px(12.))
             .px(px(8.))
             .rounded(px(4.))
             .cursor_pointer()

@@ -63,43 +63,45 @@ impl MullvadApp {
         let mut children: Vec<AnyElement> = Vec::new();
         children.extend(self.with_banner(Vec::new()));
         let gap = |children: &mut Vec<AnyElement>| {
-            children.push(div().h(px(10.)).into_any_element());
+            children.push(div().h(px(12.)).into_any_element());
         };
-        children.push(nav_card_row(
-            cx,
-            "s-daita",
-            "DAITA",
-            Some(if s.tunnel_options.wireguard.daita.enabled {
-                "On".into()
-            } else {
-                "Off".into()
-            }),
-            Screen::DaitaSettings,
-        ));
-        gap(&mut children);
-        children.push(nav_card_row(
-            cx,
-            "s-multihop",
-            &self.tr("Multihop"),
-            Some(self.nav_label_for_multihop().into()),
-            Screen::MultihopSettings,
-        ));
-        gap(&mut children);
-        children.push(nav_card_row(
-            cx,
-            "s-vpn",
-            &self.tr("VPN settings"),
-            None,
-            Screen::VpnSettings,
-        ));
-        gap(&mut children);
-        children.push(nav_card_row(
-            cx,
-            "s-interface",
-            "User interface",
-            None,
-            Screen::InterfaceSettings,
-        ));
+        // Official grouping: [DAITA, Multihop, VPN settings, User
+        // interface] in one card, then solo cards, then
+        // [Support, App info] in one card.
+        children.push(nav_group(vec![
+            nav_group_row(
+                cx,
+                "s-daita",
+                "DAITA",
+                Some(if s.tunnel_options.wireguard.daita.enabled {
+                    "On".into()
+                } else {
+                    "Off".into()
+                }),
+                Screen::DaitaSettings,
+            ),
+            nav_group_row(
+                cx,
+                "s-multihop",
+                &self.tr("Multihop"),
+                Some(self.nav_label_for_multihop().into()),
+                Screen::MultihopSettings,
+            ),
+            nav_group_row(
+                cx,
+                "s-vpn",
+                &self.tr("VPN settings"),
+                None,
+                Screen::VpnSettings,
+            ),
+            nav_group_row(
+                cx,
+                "s-interface",
+                "User interface",
+                None,
+                Screen::InterfaceSettings,
+            ),
+        ]));
         gap(&mut children);
         children.push(nav_card_row(
             cx,
@@ -117,25 +119,20 @@ impl MullvadApp {
             Screen::ApiAccessMethods,
         ));
         gap(&mut children);
-        children.push(nav_card_row(
-            cx,
-            "s-support",
-            &self.tr("Support"),
-            None,
-            Screen::Support,
-        ));
-        gap(&mut children);
-        children.push(nav_card_row(
-            cx,
-            "s-appinfo",
-            &self.tr("App info"),
-            Some(if self.daemon_version.is_empty() {
-                "…".into()
-            } else {
-                self.daemon_version.clone()
-            }),
-            Screen::AppInfo,
-        ));
+        children.push(nav_group(vec![
+            nav_group_row(cx, "s-support", &self.tr("Support"), None, Screen::Support),
+            nav_group_row(
+                cx,
+                "s-appinfo",
+                &self.tr("App info"),
+                Some(if self.daemon_version.is_empty() {
+                    "…".into()
+                } else {
+                    self.daemon_version.clone()
+                }),
+                Screen::AppInfo,
+            ),
+        ]));
         gap(&mut children);
         children.push(nav_card_row(
             cx,
