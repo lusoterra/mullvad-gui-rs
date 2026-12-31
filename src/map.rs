@@ -12,7 +12,7 @@ use crate::theme;
 
 /// Vertical fraction of the map area where the globe/sphere projection
 /// center sits (below the header, above the connection panel).
-pub const CENTER_Y_FRAC: f32 = 0.30;
+pub const CENTER_Y_FRAC: f32 = 0.38;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum MarkerKind {
@@ -22,6 +22,10 @@ pub enum MarkerKind {
     Selected,
     /// Current (connected/connecting) endpoint location.
     Current,
+    /// Multihop entry relay (first hop).
+    Entry,
+    /// The user's real location (where the connection trace starts).
+    Origin,
 }
 
 #[derive(Clone, Debug)]
@@ -92,6 +96,77 @@ pub(crate) fn paint_marker(
         c
     };
     match kind {
+        MarkerKind::Entry => {
+            // Same emphasized marker as the exit, but yellow so the
+            // first hop reads distinctly even when the two hops are
+            // close together (e.g. Toronto -> Detroit).
+            let core = theme::MARKER_ENTRY;
+            let halo_r = px((11.0 + pulse * 4.0) * scale);
+            paint_circle(window, center, halo_r, Some(alpha_col(core, 0.16)), None, None);
+            paint_circle(
+                window,
+                shadow_center,
+                px(6.5 * scale),
+                Some(alpha_col(0x000000, 0.3)),
+                None,
+                None,
+            );
+            paint_circle(
+                window,
+                center,
+                px(6.5 * scale),
+                Some(alpha_col(core, 0.5)),
+                None,
+                None,
+            );
+            paint_circle(
+                window,
+                center,
+                px(4.0 * scale),
+                Some(rgb(core).into()),
+                Some(px(1.5)),
+                Some(alpha_col(theme::WHITE, 0.95)),
+            );
+            paint_circle(
+                window,
+                center,
+                px(1.8 * scale),
+                Some(rgb(theme::WHITE).into()),
+                None,
+                None,
+            );
+        }
+        MarkerKind::Origin => {
+            // The chain origin: a bright white pin with a soft halo -
+            // clearly "you", distinct from every server dot.
+            let core = theme::MARKER_ORIGIN;
+            let halo_r = px((12.0 + pulse * 4.0) * scale);
+            paint_circle(window, center, halo_r, Some(alpha_col(core, 0.14)), None, None);
+            paint_circle(
+                window,
+                shadow_center,
+                px(5.5 * scale),
+                Some(alpha_col(0x000000, 0.35)),
+                None,
+                None,
+            );
+            paint_circle(
+                window,
+                center,
+                px(5.5 * scale),
+                Some(rgb(core).into()),
+                Some(px(1.6)),
+                Some(alpha_col(theme::DARK_BLUE, 0.9)),
+            );
+            paint_circle(
+                window,
+                center,
+                px(2.2 * scale),
+                Some(rgb(theme::DARK_BLUE).into()),
+                None,
+                None,
+            );
+        }
         MarkerKind::City => {
             // Quiet dot: ordinary cities stay subtle so the emphasized
             // markers dominate (official desktop globe shows one marker).

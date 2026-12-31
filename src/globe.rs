@@ -440,6 +440,140 @@ pub fn render_globe(
     buf
 }
 
+/// Blur the sub-rectangle (`x`, `y`, `w`, `h`) of a BGRA frame, downsampled
+/// 4x and rounded to `radius` (in small-res pixels) - the official panel's
+/// `backdrop-filter: blur(6px)`, done in software since we own the raster.
+/// Returns (width, height, BGRA) at 1/4 resolution; the caller upscales it
+/// back over the exact panel rectangle.
+pub fn blur_region_bgra(
+    src: &[u8],
+    sw: u32,
+    sh: u32,
+    x: u32,
+    y: u32,
+    w: u32,
+    h: u32,
+    radius: f32,
+) -> Option<(u32, u32, Vec<u8>)> {
+    if w < 8 || h < 8 || x + w > sw || y + h > sh || sw == 0 || sh == 0 {
+        return None;
+    }
+    let dw = (w / 4).max(2);
+    let dh = (h / 4).max(2);
+    // Box downsample.
+    let mut small = vec![0u8; (dw * dh * 4) as usize];
+    for sy in 0..dh {
+        let y0 = y + sy * h / dh;
+        let y1 = (y + (sy + 1) * h / dh).max(y0 + 1).min(y + h);
+        for sx in 0..dw {
+            let x0 = x + sx * w / dw;
+            let x1 = (x + (sx + 1) * w / dw).max(x0 + 1).min(x + w);
+            let (mut r, mut g, mut b) = (0u32, 0u32, 0u32);
+            let mut n = 0u32;
+            for yy in y0..y1 {
+                for xx in x0..x1 {
+                    let i = ((yy * sw + xx) * 4) as usize;
+                    b += src[i] as u32;
+                    g += src[i + 1] as u32;
+                    r += src[i + 2] as u32;
+                    n += 1;
+                }
+            }
+            let o = ((sy * dw + sx) * 4) as usize;
+            small[o] = (b / n) as u8;
+            small[o + 1] = (g / n) as u8;
+            small[o + 2] = (r / n) as u8;
+            small[o + 3] = 255;
+        }
+    }
+    // Separable box blur, two passes each way (small-res, so the naive
+    // O(n*rad) loops are negligible).
+    let rad = 3i32;
+    let blur_pass = |src: &mut Vec<u8>| {
+        for _ in 0..2 {
+            // horizontal
+            let mut out = src.clone();
+            for yy in 0..dh {
+                for xx in 0..dw {
+                    let (mut b, mut g, mut r, mut n) = (0u32, 0u32, 0u32, 0u32);
+                    for k in -rad..=rad {
+                        let xs = (xx as i32 + k).clamp(0, dw as i32 - 1) as u32;
+                        let i = ((yy * dw + xs) * 4) as usize;
+                        b += src[i] as u32;
+                        g += src[i + 1] as u32;
+                        r += src[i + 2] as u32;
+                        n += 1;
+                    }
+                    let o = ((yy * dw + xx) * 4) as usize;
+                    out[o] = (b / n) as u8;
+                    out[o + 1] = (g / n) as u8;
+                    out[o + 2] = (r / n) as u8;
+                }
+            }
+            *src = out;
+            // vertical
+            let mut out = src.clone();
+            for yy in 0..dh {
+                for xx in 0..dw {
+                    let (mut b, mut g, mut r, mut n) = (0u32, 0u32, 0u32, 0u32);
+                    for k in -rad..=rad {
+                        let ys = (yy as i32 + k).clamp(0, dh as i32 - 1) as u32;
+                        let i = ((ys * dw + xx) * 4) as usize;
+                        b += src[i] as u32;
+                        g += src[i + 1] as u32;
+                        r += src[i + 2] as u32;
+                        n += 1;
+                    }
+                    let o = ((yy * dw + xx) * 4) as usize;
+                    out[o] = (b / n) as u8;
+                    out[o + 1] = (g / n) as u8;
+                    out[o + 2] = (r / n) as u8;
+                }
+            }
+            *src = out;
+        }
+    };
+    let mut tmp = small;
+    blur_pass(&mut tmp);
+
+    // Rounded-corner alpha so the blur stops exactly at the panel edges.
+    let rr = radius.round().max(1.0);
+    for sy in 0..dh {
+        for sx in 0..dw {
+            // Distance (in small px) outside the rounded rect, if any.
+            let fx = sx as f32 + 0.5;
+            let fy = sy as f32 + 0.5;
+            let near_right = fx > dw as f32 - rr;
+            let near_left = fx < rr;
+            let near_bottom = fy > dh as f32 - rr;
+            let near_top = fy < rr;
+            let (cx, cy);
+            if near_left && near_top {
+                cx = rr;
+                cy = rr;
+            } else if near_right && near_top {
+                cx = dw as f32 - rr;
+                cy = rr;
+            } else if near_left && near_bottom {
+                cx = rr;
+                cy = dh as f32 - rr;
+            } else if near_right && near_bottom {
+                cx = dw as f32 - rr;
+                cy = dh as f32 - rr;
+            } else {
+                continue;
+            }
+            let ddx = fx - cx;
+            let ddy = fy - cy;
+            if ddx * ddx + ddy * ddy > rr * rr {
+                let o = ((sy * dw + sx) * 4 + 3) as usize;
+                tmp[o] = 0;
+            }
+        }
+    }
+    Some((dw, dh, tmp))
+}
+
 /// Wrap a BGRA frame in a GPUI `RenderImage`.
 pub fn render_image(width: u32, height: u32, bgra: Vec<u8>) -> Arc<RenderImage> {
     let buffer: ImageBuffer<Rgba<u8>, Vec<u8>> =
@@ -451,13 +585,13 @@ pub fn render_image(width: u32, height: u32, bgra: Vec<u8>) -> Arc<RenderImage> 
 // Hop arcs (mirrors Android HopArc.kt)
 
 /// Lifted arc between two surface points: `normalize(lerp) * (1 + h*t*(1-t))`
-/// with `h = clamp(0.18 * chord, 0.05, 0.55)`, 48 segments. The lift is
-/// deliberately pronounced so traces read as airborne hops (Android-style).
+/// with `h = clamp(0.32 * chord, 0.08, 0.75)`. Tall ballistic hops: even
+/// city-pair hops a few hundred km apart get a clearly visible arc.
 pub fn arc_points(from: (f64, f64), to: (f64, f64), segments: usize) -> Vec<Vec3> {
     let a = lat_lon_to_vec3(from.0, from.1);
     let b = lat_lon_to_vec3(to.0, to.1);
     let chord = b.sub(a);
-    let max_h = (0.18 * chord.len()).clamp(0.05, 0.55);
+    let max_h = (0.32 * chord.len()).clamp(0.08, 0.75);
     let base = 1.0001;
     (0..=segments)
         .map(|i| {

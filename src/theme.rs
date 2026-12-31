@@ -42,6 +42,11 @@ pub const WHITE: u32 = 0xFFFFFF;
 pub const SPACE: u32 = 0x0A1923;
 pub const MARKER_SECURE: u32 = 0x44AD4D; // [0.267, 0.678, 0.302]
 pub const MARKER_UNSECURE: u32 = 0xE34039; // [0.89, 0.251, 0.224]
+/// Multihop entry relay (first hop): distinct from the green exit so
+/// close-together hops stay readable.
+pub const MARKER_ENTRY: u32 = 0xFFD524;
+/// The user's real location (chain origin).
+pub const MARKER_ORIGIN: u32 = 0xF8F7F1;
 
 // Semantic helpers
 pub fn text_secondary() -> Hsla {

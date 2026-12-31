@@ -5,7 +5,8 @@ use std::collections::HashSet;
 
 use gpui::{
     AnyElement, ClipboardItem, Context, Div, FontWeight, Hsla, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, Pixels, StatefulInteractiveElement, Styled, div, img,
+    MouseButton, ParentElement, Pixels, StatefulInteractiveElement, Styled,
+    StyledImage, div, img,
     px, rgb, prelude::FluentBuilder,
 };
 use mullvad_types::constraints::Constraint;
@@ -594,14 +595,39 @@ impl MullvadApp {
             });
         }
         // Current endpoint.
+        let mut current_pos: Option<(f64, f64)> = None;
         if let Some(ts) = &self.tunnel_state
             && let Some(loc) = ts.get_location()
             && (ts.is_connected() || matches!(ts, TunnelState::Connecting { .. }))
         {
+            current_pos = Some((loc.latitude, loc.longitude));
             markers.push(CityMarker {
                 lat: loc.latitude,
                 lon: loc.longitude,
                 kind: MarkerKind::Current,
+            });
+        }
+        // Multihop entry relay: a yellow first-hop dot, skipped when it
+        // shares the exit's city (one green dot says it better).
+        if let Some(entry) = self.entry_location() {
+            let same_city = current_pos
+                .is_some_and(|c| !crate::globe::hop_visible(entry, c));
+            if !same_city {
+                markers.push(CityMarker {
+                    lat: entry.0,
+                    lon: entry.1,
+                    kind: MarkerKind::Entry,
+                });
+            }
+        }
+        // The user's real location while connected: the origin the trace
+        // starts from. Skipped when a relay city sits on top of it (the
+        // city's own marker already says it, official-client style).
+        if let Some((la, lo)) = self.origin_marker_pos() {
+            markers.push(CityMarker {
+                lat: la,
+                lon: lo,
+                kind: MarkerKind::Origin,
             });
         }
         markers
@@ -624,13 +650,13 @@ impl MullvadApp {
                 .gap(px(10.))
                 .child(
                     div()
-                        .size(px(42.))
+                        .size(px(48.))
                         .rounded_full()
                         .bg(a(0x000000, 0.35))
                         .flex()
                         .items_center()
                         .justify_center()
-                        .child(img("images/logo-icon.png").size(px(32.))),
+                        .child(img("images/logo-icon.png").size(px(38.))),
                 )
                 .child(
                     div()
@@ -759,14 +785,6 @@ impl MullvadApp {
             let dev_h = ((bh * scale) as u32).clamp(1, 1600);
             let frame = self.globe_frame(camera, dev_w, dev_h);
             let hops = self.connection_hops();
-            let mut markers = markers;
-            if let Some(entry) = self.entry_location() {
-                markers.push(CityMarker {
-                    lat: entry.0,
-                    lon: entry.1,
-                    kind: MarkerKind::City,
-                });
-            }
             let map_area = div()
                 .id(sid("world-map"))
                 .relative()
@@ -799,7 +817,7 @@ impl MullvadApp {
                         this.globe_last = None;
                     }),
                 )
-                .child(div().absolute().inset_0().child(img(frame).w_full().h_full()))
+                .child(div().absolute().inset_0().child(img(frame.clone()).w_full().h_full()))
                 .child(div().absolute().inset_0().child(crate::globe::globe_overlay(
                     markers,
                     hops,
@@ -810,12 +828,26 @@ impl MullvadApp {
                     Some(weak),
                 )));
         // ----- Connection panel (translucent card over the map) -----
+        // Official ConnectionStatus labels/colors.
         let (status_text, status_color) = match &ts {
             Some(TunnelState::Connected { .. }) => ("CONNECTED", GREEN),
-            Some(TunnelState::Connecting { .. }) => ("CONNECTING", YELLOW),
-            Some(TunnelState::Disconnecting(_)) => ("DISCONNECTING", CHALK),
-            Some(TunnelState::Error(_)) => ("ERROR", RED),
-            _ => ("UNSECURED", NEW_RED),
+            Some(TunnelState::Connecting { .. }) => ("CONNECTING...", WHITE),
+            Some(TunnelState::Disconnecting(_)) => ("DISCONNECTING...", WHITE),
+            Some(TunnelState::Disconnected { locked_down, .. }) => {
+                if *locked_down {
+                    ("DISCONNECTED", WHITE)
+                } else {
+                    ("DISCONNECTED", RED)
+                }
+            }
+            Some(TunnelState::Error(err)) => {
+                if err.is_blocking() {
+                    ("BLOCKED CONNECTION", RED)
+                } else {
+                    ("FAILED TO SECURE CONNECTION", WHITE)
+                }
+            }
+            None => ("UNSECURED", NEW_RED),
         };
         let location_title = match &ts {
             Some(TunnelState::Connected {
@@ -892,339 +924,364 @@ impl MullvadApp {
                     )
                     .into_any_element(),
             );
-        panel_children.push(div().h(px(8.)).into_any_element());
+            // Server name stays visible even fully minimized.
+            if !endpoint_line.is_empty() {
+                panel_children.push(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(text_secondary())
+                        .truncate()
+                        .child(endpoint_line.clone())
+                        .into_any_element(),
+                );
+            }
+            panel_children.push(div().h(px(10.)).into_any_element());
+        } else {
+            panel_children.push(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(status_color))
+                            .child(status_text),
+                    )
+                    .child(
+                        div()
+                            .id(sid("panel-toggle"))
+                            .cursor_pointer()
+                            .child(
+                                icon(
+                                    if self.features_expanded {
+                                        "icon-chevron-down"
+                                    } else {
+                                        "icon-chevron-up"
+                                    },
+                                    px(18.),
+                                )
+                                .text_color(text_secondary()),
+                            )
+                            .on_mouse_up(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, cx| {
+                                    this.features_expanded = !this.features_expanded;
+                                    cx.notify();
+                                }),
+                            ),
+                    )
+                    .into_any_element(),
+            );
+            panel_children.push(
+                div()
+                    .text_size(px(17.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(WHITE))
+                    .child(location_title)
+                    .into_any_element(),
+            );
+            if !endpoint_line.is_empty() {
+                panel_children.push(
+                    div()
+                        .text_size(px(13.))
+                        .text_color(text_secondary())
+                        .child(endpoint_line)
+                        .into_any_element(),
+                );
+            }
+            if let Some(b) = self.banner_view() {
+                panel_children.push(b.into_any_element());
+            }
+
+            // Active feature pills: collapsed shows one fitted row with
+            // "+N more..."; expanded wraps every pill.
+            if connected || connecting {
+                let indicators: Vec<mullvad_types::features::FeatureIndicator> = self
+                    .feature_indicators
+                    .as_ref()
+                    .map(|f| f.active_features().collect())
+                    .unwrap_or_default();
+                let mut indicators = indicators;
+                indicators.sort_by_key(|i| format!("{i}"));
+                if !indicators.is_empty() {
+                    panel_children.push(div().h(px(6.)).into_any_element());
+                    panel_children.push(small_text(self.tr("Active features")).into_any_element());
+                    let total = indicators.len();
+                    let labels: Vec<String> = indicators.iter().map(feature_label).collect();
+                    let est_w = |t: &str| t.chars().count() as f32 * 7.0 + 18.0;
+                    let more_label = |n: usize| {
+                        self.trf("%(amount)d more...", &[("amount", n.to_string())])
+                    };
+                    let inner_w = 16.0 * 2.0; // panel padding
+                    let avail = f32::from(bounds.size.width) - 32.0 - inner_w;
+                    let mut pill_row: Vec<AnyElement> = Vec::new();
+                    if self.features_expanded {
+                        for (ind, label) in indicators.iter().zip(labels.iter()) {
+                            let target = feature_target(ind);
+                            pill_row.push(pill(
+                                cx,
+                                &format!("pill-{label}"),
+                                label,
+                                Some(handler(move |this, _, cx| {
+                                    this.navigate(target.clone(), cx);
+                                })),
+                            ));
+                        }
+                    } else {
+                        let mut fit = 0usize;
+                        let mut used = 0.0f32;
+                        for (i, l) in labels.iter().enumerate() {
+                            let w = est_w(l) + if i > 0 { 6.0 } else { 0.0 };
+                            if used + w <= avail {
+                                used += w;
+                                fit += 1;
+                            } else {
+                                break;
+                            }
+                        }
+                        if fit < total {
+                            loop {
+                                if fit == 0 {
+                                    break;
+                                }
+                                let need = est_w(&more_label(total - fit)) + 6.0;
+                                if used + need <= avail {
+                                    break;
+                                }
+                                fit -= 1;
+                                used -= est_w(&labels[fit]) + 6.0;
+                            }
+                        }
+                        for (ind, label) in indicators[..fit].iter().zip(labels[..fit].iter()) {
+                            let target = feature_target(ind);
+                            pill_row.push(pill(
+                                cx,
+                                &format!("pill-{label}"),
+                                label,
+                                Some(handler(move |this, _, cx| {
+                                    this.navigate(target.clone(), cx);
+                                })),
+                            ));
+                        }
+                        if fit < total {
+                            pill_row.push(pill(
+                                cx,
+                                "pill-more",
+                                &more_label(total - fit),
+                                Some(handler(|this, _, cx| {
+                                    this.features_expanded = true;
+                                    cx.notify();
+                                })),
+                            ));
+                        }
+                    }
+                    let _ = avail;
+                    let mut row = div().flex().gap(px(6.)).overflow_hidden();
+                    if self.features_expanded {
+                        row = row.flex_wrap();
+                    }
+                    panel_children.push(row.children(pill_row).into_any_element());
+                }
+                if self.features_expanded
+                    && let Some(t) = &ts
+                {
+                    let mut det: Vec<AnyElement> = vec![
+                        divider().into_any_element(),
+                        small_text(self.tr("Connection details")).into_any_element(),
+                        body_text("WireGuard").into_any_element(),
+                    ];
+                    if let Some(ep) = t.endpoint() {
+                        let in_addr = ep.entry_endpoint.as_ref().unwrap_or(&ep.endpoint).clone();
+                        let mut out_lines =
+                            vec![format!("{} {}", ep.endpoint.address, ep.endpoint.protocol)];
+                        if let Some(loc) = t.get_location() {
+                            if let Some(ip) = loc.ipv4 {
+                                out_lines.push(ip.to_string());
+                            }
+                            if let Some(ip) = loc.ipv6 {
+                                out_lines.push(ip.to_string());
+                            }
+                        }
+                        let row_label = |txt: String| {
+                            div()
+                                .w(px(76.))
+                                .flex_shrink_0()
+                                .truncate()
+                                .text_size(px(12.))
+                                .text_color(a(WHITE, 0.85))
+                                .child(txt)
+                        };
+                        det.push(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(10.))
+                                .child(row_label(self.tr("In")))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w(px(0.))
+                                        .truncate()
+                                        .text_size(px(13.))
+                                        .text_color(rgb(WHITE))
+                                        .child(format!("{} {}", in_addr.address, in_addr.protocol)),
+                                )
+                                .into_any_element(),
+                        );
+                        det.push(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_start()
+                                .gap(px(10.))
+                                .child(row_label(self.tr("Out")))
+                                .child(
+                                    div().flex_1().min_w(px(0.)).flex().flex_col().children(
+                                        out_lines
+                                            .into_iter()
+                                            .map(|l| {
+                                                div()
+                                                    .truncate()
+                                                    .text_size(px(13.))
+                                                    .text_color(rgb(WHITE))
+                                                    .child(l)
+                                                    .into_any_element()
+                                            })
+                                            .collect::<Vec<_>>(),
+                                    ),
+                                )
+                                .into_any_element(),
+                        );
+                    }
+                    panel_children.push(
+                        div()
+                            .flex_1()
+                            .min_h(px(0.))
+                            .overflow_hidden()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.))
+                            .children(det)
+                            .into_any_element(),
+                    );
+                }
+            }
+            panel_children.push(div().h(px(12.)).into_any_element());
+        }
+
+        // Location buttons: the official `MultiButton` - "Switch
+        // location" fused with a square reconnect button (1px seam) while
+        // connected; the selected location's name while disconnected.
         panel_children.push(
             div()
                 .flex()
                 .flex_row()
-                .gap(px(8.))
-                .child(div().flex_1().child(button_sm(
-                    cx,
-                    "switch-location-btn",
-                    &self.tr("Switch location"),
-                    BtnKind::Primary,
-                    true,
-                    handler(|this, _, cx| {
-                        this.picking_entry = false;
-                        this.navigate(Screen::SelectLocation, cx);
-                    }),
-                )))
-                .child(
+                .gap(px(1.))
+                .child(if connected || connecting {
                     div()
-                        .id(sid("reconnect-btn"))
-                        .w(px(38.))
-                        .h(px(38.))
+                        .id(sid("switch-location-btn"))
+                        .flex_1()
+                        .min_w(px(0.))
+                        .h(px(32.))
                         .rounded(px(4.))
-                        .bg(rgb(BLUE_80))
+                        .rounded_tr(px(0.))
+                        .rounded_br(px(0.))
                         .flex()
                         .items_center()
                         .justify_center()
-                        .cursor_pointer()
-                        .hover(|s| s.bg(rgb(BLUE_60)))
-                        .child(icon("icon-reconnect", px(22.)).text_color(rgb(WHITE)))
-                        .on_mouse_up(
-                            MouseButton::Left,
-                            cx.listener(|this, _, _, cx| {
-                                this.reconnect(cx);
-                            }),
-                        ),
-                )
-                .into_any_element(),
-        );
-        if connected || connecting {
-            panel_children.push(
-                button_sm(
-                    cx,
-                    "disconnect-btn",
-                    &self.tr("Disconnect"),
-                    BtnKind::Danger,
-                    true,
-                    handler(|this, _, cx| this.disconnect(cx)),
-                )
-                .into_any_element(),
-            );
-        } else {
-            panel_children.push(
-                button_sm(
-                    cx,
-                    "connect-btn",
-                    if self.busy {
-                        "Connecting…"
-                    } else {
-                        "Connect"
-                    },
-                    BtnKind::Green,
-                    true,
-                    handler(|this, _, cx| this.connect(cx)),
-                )
-                .into_any_element(),
-            );
-        }
-
-        } else {
-        panel_children.push(
-            div()
-                .w_full()
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .child(
-                    div()
                         .text_size(px(13.))
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(rgb(status_color))
-                        .child(status_text),
-                )
-                .child(
-                    div()
-                        .id(sid("panel-toggle"))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(WHITE))
+                        .bg(rgb(BLUE))
                         .cursor_pointer()
+                        .hover(move |s| s.bg(rgb(BLUE_60)))
                         .child(
-                            icon(
-                                if self.features_expanded {
-                                    "icon-chevron-down"
-                                } else {
-                                    "icon-chevron-up"
-                                },
-                                px(18.),
-                            )
-                            .text_color(text_secondary()),
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .text_center()
+                                .truncate()
+                                .px(px(8.))
+                                .child(self.tr("Switch location")),
                         )
                         .on_mouse_up(
                             MouseButton::Left,
                             cx.listener(|this, _, _, cx| {
-                                this.features_expanded = !this.features_expanded;
-                                cx.notify();
+                                this.picking_entry = false;
+                                this.navigate(Screen::SelectLocation, cx);
                             }),
-                        ),
-                )
-                .into_any_element(),
-        );
-        panel_children.push(
-            div()
-                .text_size(px(17.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(WHITE))
-                .child(location_title)
-                .into_any_element(),
-        );
-        if !endpoint_line.is_empty() {
-            panel_children.push(
-                div()
-                    .text_size(px(13.))
-                    .text_color(text_secondary())
-                    .child(endpoint_line)
-                    .into_any_element(),
-            );
-        }
-        if let Some(b) = self.banner_view() {
-            panel_children.push(b.into_any_element());
-        }
-
-        if connected || connecting {
-            let mut indicators: Vec<mullvad_types::features::FeatureIndicator> = self
-                .feature_indicators
-                .as_ref()
-                .map(|f| f.active_features().collect())
-                .unwrap_or_default();
-            indicators.sort_by_key(|i| format!("{i}"));
-            if !indicators.is_empty() {
-                panel_children.push(div().h(px(8.)).into_any_element());
-                panel_children.push(small_text(self.tr("Active features")).into_any_element());
-                let total = indicators.len();
-                let labels: Vec<String> = indicators.iter().map(feature_label).collect();
-                // Single line only: fit a prefix into the panel inner
-                // width (~264px); the rest collapses into "+N more...".
-                let est_w = |t: &str| t.chars().count() as f32 * 7.0 + 18.0;
-                let more_label = |n: usize| {
-                    self.trf("%(amount)d more...", &[("amount", n.to_string())])
-                };
-                let mut fit = 0usize;
-                let mut used = 0.0f32;
-                for (i, l) in labels.iter().enumerate() {
-                    let w = est_w(l) + if i > 0 { 6.0 } else { 0.0 };
-                    if used + w <= 264.0 {
-                        used += w;
-                        fit += 1;
-                    } else {
-                        break;
-                    }
-                }
-                if fit < total {
-                    loop {
-                        if fit == 0 {
-                            break;
-                        }
-                        let need = est_w(&more_label(total - fit)) + 6.0;
-                        if used + need <= 264.0 {
-                            break;
-                        }
-                        fit -= 1;
-                        used -= est_w(&labels[fit]) + 6.0;
-                    }
-                }
-                let mut pill_row: Vec<AnyElement> = Vec::new();
-                for (ind, label) in indicators[..fit].iter().zip(labels[..fit].iter()) {
-                    let target = feature_target(ind);
-                    pill_row.push(pill(
-                        cx,
-                        &format!("pill-{label}"),
-                        label,
-                        Some(handler(move |this, _, cx| {
-                            this.navigate(target.clone(), cx);
-                        })),
-                    ));
-                }
-                if fit < total {
-                    let expand = !self.features_expanded;
-                    pill_row.push(pill(
-                        cx,
-                        "pill-more",
-                        &more_label(total - fit),
-                        Some(handler(move |this, _, cx| {
-                            this.features_expanded = expand;
-                            cx.notify();
-                        })),
-                    ));
-                }
-                panel_children.push(
+                        )
+                        .into_any_element()
+                } else {
+                    // Official SelectLocationButton: shows the selected
+                    // location's name when disconnected.
+                    let sel = self.selected_location_label();
                     div()
-                        .flex()
-                        .flex_row()
-                        .overflow_hidden()
-                        .gap(px(6.))
-                        .children(pill_row)
-                        .into_any_element(),
-                );
-            }
-            if self.features_expanded
-                && let Some(t) = &ts
-            {
-                let mut det: Vec<AnyElement> = vec![
-                    divider().into_any_element(),
-                    small_text(self.tr("Connection details")).into_any_element(),
-                    body_text("WireGuard").into_any_element(),
-                ];
-                if let Some(ep) = t.endpoint() {
-                    let in_addr = ep.entry_endpoint.as_ref().unwrap_or(&ep.endpoint).clone();
-                    let mut out_lines =
-                        vec![format!("{} {}", ep.endpoint.address, ep.endpoint.protocol)];
-                    if let Some(loc) = t.get_location() {
-                        if let Some(ip) = loc.ipv4 {
-                            out_lines.push(ip.to_string());
-                        }
-                        if let Some(ip) = loc.ipv6 {
-                            out_lines.push(ip.to_string());
-                        }
-                    }
-                    let row_label = |txt: String| {
-                        div()
-                            .w(px(76.))
-                            .flex_shrink_0()
-                            .truncate()
-                            .text_size(px(12.))
-                            .text_color(a(WHITE, 0.85))
-                            .child(txt)
-                    };
-                    det.push(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(10.))
-                            .child(row_label(self.tr("In")))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w(px(0.))
-                                    .truncate()
-                                    .text_size(px(13.))
-                                    .text_color(rgb(WHITE))
-                                    .child(format!("{} {}", in_addr.address, in_addr.protocol)),
-                            )
-                            .into_any_element(),
-                    );
-                    det.push(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_start()
-                            .gap(px(10.))
-                            .child(row_label(self.tr("Out")))
-                            .child(
-                                div().flex_1().min_w(px(0.)).flex().flex_col().children(
-                                    out_lines
-                                        .into_iter()
-                                        .map(|l| {
-                                            div()
-                                                .truncate()
-                                                .text_size(px(13.))
-                                                .text_color(rgb(WHITE))
-                                                .child(l)
-                                                .into_any_element()
-                                        })
-                                        .collect::<Vec<_>>(),
-                                ),
-                            )
-                            .into_any_element(),
-                    );
-                }
-                panel_children.push(
-                    div()
+                        .id(sid("select-location-btn"))
                         .flex_1()
-                        .min_h(px(0.))
-                        .overflow_hidden()
-                        .flex()
-                        .flex_col()
-                        .gap(px(4.))
-                        .children(det)
-                        .into_any_element(),
-                );
-            }
-        }
-
-        panel_children.push(div().h(px(8.)).into_any_element());
-        panel_children.push(
-            div()
-                .flex()
-                .flex_row()
-                .gap(px(8.))
-                .child(div().flex_1().child(button_sm(
-                    cx,
-                    "switch-location-btn",
-                    &self.tr("Switch location"),
-                    BtnKind::Primary,
-                    true,
-                    handler(|this, _, cx| {
-                        this.picking_entry = false;
-                        this.navigate(Screen::SelectLocation, cx);
-                    }),
-                )))
-                .child(
-                    div()
-                        .id(sid("reconnect-btn"))
-                        .w(px(38.))
-                        .h(px(38.))
+                        .min_w(px(0.))
+                        .h(px(32.))
                         .rounded(px(4.))
-                        .bg(rgb(BLUE_80))
                         .flex()
                         .items_center()
                         .justify_center()
+                        .text_size(px(13.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(WHITE))
+                        .bg(rgb(BLUE))
                         .cursor_pointer()
-                        .hover(|s| s.bg(rgb(BLUE_60)))
-                        .child(icon("icon-reconnect", px(22.)).text_color(rgb(WHITE)))
+                        .hover(move |s| s.bg(rgb(BLUE_60)))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .text_center()
+                                .truncate()
+                                .px(px(8.))
+                                .child(sel),
+                        )
                         .on_mouse_up(
                             MouseButton::Left,
                             cx.listener(|this, _, _, cx| {
-                                this.reconnect(cx);
+                                this.picking_entry = false;
+                                this.navigate(Screen::SelectLocation, cx);
                             }),
-                        ),
-                )
+                        )
+                        .into_any_element()
+                })
+                .when(connected || connecting, |row| {
+                    row.child(
+                        div()
+                            .id(sid("reconnect-btn"))
+                            .w(px(40.))
+                            .h(px(32.))
+                            .rounded(px(4.))
+                            .rounded_tl(px(0.))
+                            .rounded_bl(px(0.))
+                            .bg(rgb(BLUE_80))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(rgb(BLUE_60)))
+                            .child(icon("icon-reconnect", px(18.)).text_color(rgb(WHITE)))
+                            .on_mouse_up(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, cx| {
+                                    this.reconnect(cx);
+                                }),
+                            ),
+                    )
+                })
                 .into_any_element(),
         );
-        if connected || connecting {
-            panel_children.push(
+        panel_children.push(
+            if connected || connecting {
                 button_sm(
                     cx,
                     "disconnect-btn",
@@ -1233,10 +1290,7 @@ impl MullvadApp {
                     true,
                     handler(|this, _, cx| this.disconnect(cx)),
                 )
-                .into_any_element(),
-            );
-        } else {
-            panel_children.push(
+            } else {
                 button_sm(
                     cx,
                     "connect-btn",
@@ -1249,28 +1303,27 @@ impl MullvadApp {
                     true,
                     handler(|this, _, cx| this.connect(cx)),
                 )
-                .into_any_element(),
-            );
-        }
+            }
+            .into_any_element(),
+        );
 
-        }
+        // Official panel metrics: 16px margins/padding, radius 12, over a
+        // software-blurred copy of the globe (the backdrop-filter the
+        // Electron panel gets from Chromium).
         let panel_bg: Hsla = rgb(0x101823).into();
-        // Official panel: 12px radius, dark translucent (no backdrop
-        // blur in GPUI, so alpha approximates it), max height leaves a
-        // gap under the header instead of touching it.
-        let panel_alpha = if self.features_expanded { 0.78 } else { 0.5 };
+        let panel_alpha = if self.features_expanded { 0.62 } else { 0.45 };
         let panel = div()
             .absolute()
-            .left(px(12.))
-            .right(px(12.))
-            .bottom(px(12.))
+            .left(px(16.))
+            .right(px(16.))
+            .bottom(px(16.))
             .rounded(px(12.))
             .border_1()
             .border_color(a(WHITE, 0.08))
             .bg(panel_bg.alpha(panel_alpha))
             .px(px(16.))
             .py(px(14.))
-            .max_h(px(f32::from(bounds.size.height) - 28.))
+            .max_h(px(f32::from(bounds.size.height) - 32.))
             .flex()
             .flex_col()
             .gap(px(5.))
@@ -1281,6 +1334,47 @@ impl MullvadApp {
                     .child(crate::map::bounds_canvas(cx.entity().downgrade())),
             )
             .children(panel_children);
+
+        let blur_el = self
+            .panel_blur(&frame, dev_w, dev_h)
+            .map(|(bimg, (bx, by, bw, bh))| {
+                div()
+                    .absolute()
+                    .left(px(bx))
+                    .top(px(by))
+                    .w(px(bw))
+                    .h(px(bh))
+                    .child(
+                        img(bimg)
+                            .w_full()
+                            .h_full()
+                            .object_fit(gpui::ObjectFit::Fill),
+                    )
+                    .into_any_element()
+            });
+
+        // City-name tooltip for the hovered marker.
+        let tooltip_el = self.hover_tooltip.clone().map(|(label, sp)| {
+            let w_est = label.chars().count() as f32 * 6.6 + 18.0;
+            let bw = f32::from(bounds.size.width);
+            let mut tx = f32::from(sp.x) - w_est / 2.0;
+            tx = tx.clamp(6.0, (bw - w_est - 6.0).max(6.0));
+            let sy = f32::from(sp.y);
+            let ty = if sy > 40.0 { sy - 32.0 } else { sy + 16.0 };
+            div()
+                .absolute()
+                .left(px(tx))
+                .top(px(ty))
+                .px(px(8.))
+                .py(px(4.))
+                .rounded(px(4.))
+                .bg(a(0x101823, 0.92))
+                .text_size(px(11.))
+                .text_color(rgb(WHITE))
+                .shadow_md()
+                .child(label)
+                .into_any_element()
+        });
 
         let map_area = if connecting || disconnecting {
             let phase = ((elapsed % 900.0) / 900.0) as f32;
@@ -1298,13 +1392,23 @@ impl MullvadApp {
             map_area
         };
 
+        let map_area = match blur_el {
+            Some(b) => map_area.child(b),
+            None => map_area,
+        };
+        let map_area = map_area.child(panel);
+        let map_area = match tooltip_el {
+            Some(t) => map_area.child(t),
+            None => map_area,
+        };
+
         div()
             .size_full()
             .flex()
             .flex_col()
             .bg(rgb(DARK_BLUE))
             .child(header)
-            .child(map_area.child(panel))
+            .child(map_area)
     }
 
     // ---------- Location selection ----------

@@ -8,7 +8,7 @@ use gpui::{
     Animation, AnimationExt, AppContext, Bounds, Context, Entity, InteractiveElement, IntoElement,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point,
     ScrollDelta, ScrollEvent,
-    ScrollHandle, Styled, Window, div, ease_in_out, px, rgb,
+    ScrollHandle, Styled, Window, div, ease_in_out, point, px, rgb,
 };
 use mullvad_management_interface::client::DaemonEvent;
 use mullvad_types::access_method::AccessMethodSetting;
@@ -281,8 +281,16 @@ pub struct MullvadApp {
     /// City lat/lon currently under the cursor (marker grows + pointer
     /// cursor); widened hitbox vs. the drawn dot.
     pub hover_city: Option<(f64, f64)>,
+    /// Tooltip for the marker under the cursor: (label, screen point in
+    /// map-area coordinates).
+    pub hover_tooltip: Option<(String, gpui::Point<Pixels>)>,
+    /// GeoIP label of the user's real location (set from disconnect
+    /// events while the relay list is loaded), for the origin tooltip.
+    pub offline_label: Option<String>,
     pub ticker_started: bool,
     pub features_expanded: bool,
+    /// Blurred panel backdrop keyed by the globe frame + panel rect.
+    pub panel_blur_cache: Option<(GlobeCacheKey, [i64; 4], std::sync::Arc<gpui::RenderImage>)>,
 
     // Screen slide transitions, mirroring upstream transition-hooks.ts:
     // both the old and new screens slide (no fade, no background flash).
@@ -429,12 +437,15 @@ impl MullvadApp {
             panel_hold: false,
             panel_bounds: None,
             hover_city: None,
+            hover_tooltip: None,
+            offline_label: None,
             ticker_started: false,
             features_expanded: false,
             nav_serial: 0,
             nav_kind: NavKind::Show,
             nav_prev: Some(Screen::Launch),
             nav_start: Instant::now(),
+            panel_blur_cache: None,
         };
         this
     }
@@ -795,6 +806,55 @@ impl MullvadApp {
 
     // ---------- 3D globe ----------
 
+    /// Blurred backdrop for the connection panel: blurs the panel's
+    /// rectangle of the current globe frame (see `blur_region_bgra`) so
+    /// the translucent panel reads like the official client's
+    /// `backdrop-filter: blur(6px)`. Returns the image plus its
+    /// map-area-local draw rectangle. Cached per (globe frame, rect).
+    pub fn panel_blur(
+        &mut self,
+        frame: &std::sync::Arc<gpui::RenderImage>,
+        dev_w: u32,
+        dev_h: u32,
+    ) -> Option<(std::sync::Arc<gpui::RenderImage>, (f32, f32, f32, f32))> {
+        let map = self.map_bounds?;
+        let panel = self.panel_bounds?;
+        let x = f32::from(panel.left() - map.left()).max(0.0);
+        let y = f32::from(panel.top() - map.top()).max(0.0);
+        let w = f32::from(panel.size.width);
+        let h = f32::from(panel.size.height);
+        if w < 8.0 || h < 8.0 {
+            return None;
+        }
+        let key = [
+            (x * 2.0) as i64,
+            (y * 2.0) as i64,
+            (w * 2.0) as i64,
+            (h * 2.0) as i64,
+        ];
+        let gkey = self.globe_cache.as_ref().map(|(k, _)| k.clone())?;
+        if let Some((k, r, img)) = &self.panel_blur_cache
+            && *k == gkey
+            && *r == key
+        {
+            return Some((img.clone(), (x, y, w, h)));
+        }
+        let bytes = frame.as_bytes(0)?;
+        let sx = dev_w as f32 / f32::from(map.size.width);
+        let sy = dev_h as f32 / f32::from(map.size.height);
+        let dx = (x * sx).floor().max(0.0) as u32;
+        let dy = (y * sy).floor().max(0.0) as u32;
+        let dw = ((w * sx).ceil() as u32).min(dev_w.saturating_sub(dx)).max(8);
+        let dh = ((h * sy).ceil() as u32).min(dev_h.saturating_sub(dy)).max(8);
+        // 12 logical px panel corner radius, at small resolution.
+        let radius = (12.0 * sx / 4.0).max(2.0);
+        let (bw, bh, bgra) =
+            crate::globe::blur_region_bgra(bytes, dev_w, dev_h, dx, dy, dw, dh, radius)?;
+        let img = crate::globe::render_image(bw, bh, bgra);
+        self.panel_blur_cache = Some((gkey, key, img.clone()));
+        Some((img, (x, y, w, h)))
+    }
+
     /// Rasterized globe frame for the given device-pixel size, from cache
     /// when the (quantized) camera and size haven't changed.
     pub fn globe_frame(
@@ -819,6 +879,36 @@ impl MullvadApp {
         let img = crate::globe::render_image(w, h, buf);
         self.globe_cache = Some((key, img.clone()));
         img
+    }
+
+    /// The origin marker (chain start) while connected: our real
+    /// location. `None` when it would collide with an existing server
+    /// dot (then the city's own marker stands in, like the official
+    /// clients do for users living in a relay city).
+    pub fn origin_marker_pos(&self) -> Option<(f64, f64)> {
+        let origin = self.offline_location?;
+        if !self
+            .tunnel_state
+            .as_ref()
+            .is_some_and(|t| t.is_connected() || matches!(t, TunnelState::Connecting { .. }))
+        {
+            return None;
+        }
+        // Piggyback on an existing server dot when a relay city sits on
+        // our location; before the relay list arrives we just draw it.
+        if let Some(list) = self.relay_list.as_ref() {
+            let near = |lat: f64, lon: f64| {
+                (lat - origin.0).abs() < 0.35 && (lon - origin.1).abs() < 0.35
+            };
+            for country in &list.countries {
+                for city in &country.cities {
+                    if near(city.latitude, city.longitude) {
+                        return None;
+                    }
+                }
+            }
+        }
+        Some(origin)
     }
 
     /// Entry (multihop) relay coordinates for the current connection,
@@ -1042,16 +1132,21 @@ impl MullvadApp {
             }
             cx.notify();
         }
-        // City hover (not while dragging): grow the dot under the cursor
-        // and show a pointer so it's obvious what's clickable.
+        // Marker hover (not while dragging): grow the dot under the
+        // cursor, show a pointer, and keep a city-name tooltip ready.
         if self.map_drag.is_none() {
             let found = if in_map && !contains(self.panel_bounds) {
-                self.nearest_city(ev.position).map(|(la, lo, _)| (la, lo))
+                self.nearest_marker(ev.position)
             } else {
                 None
             };
-            if found != self.hover_city {
-                self.hover_city = found;
+            let city = found.as_ref().map(|(la, lo, ..)| (*la, *lo));
+            let tip = found
+                .as_ref()
+                .map(|(_, _, _, label, sp)| (label.clone(), *sp));
+            if city != self.hover_city || tip != self.hover_tooltip {
+                self.hover_city = city;
+                self.hover_tooltip = tip;
                 cx.notify();
             }
         }
@@ -1108,12 +1203,56 @@ impl MullvadApp {
         cx.notify();
     }
 
-    /// Nearest city to a screen point within the (generous) hit radius.
-    /// Returns (lat, lon, constraint).
+    /// Nearest pickable marker to a screen point within the (generous)
+    /// hit radius: a relay city, or the origin marker. Returns
+    /// (lat, lon, constraint, tooltip label, screen position in
+    /// map-area coordinates); the constraint is `None` for the origin.
+    pub fn nearest_marker(
+        &self,
+        pos: Point<Pixels>,
+    ) -> Option<(f64, f64, Option<LocationConstraint>, String, Point<Pixels>)> {
+        self.nearest_city(pos)
+            .map(|(la, lo, c, l, p)| (la, lo, Some(c), l, p))
+            .or_else(|| self.nearest_origin(pos))
+    }
+
+    fn nearest_origin(
+        &self,
+        pos: Point<Pixels>,
+    ) -> Option<(f64, f64, Option<LocationConstraint>, String, Point<Pixels>)> {
+        let bounds = self.map_bounds?;
+        let origin = self.origin_marker_pos()?;
+        let cam = crate::globe::GlobeCamera {
+            center_lat: self.effective_camera().0,
+            center_lon: self.effective_camera().1,
+            dist: crate::globe::dist_for_zoom(self.effective_camera().2),
+        };
+        let p = cam.project_lat_lon(origin.0, origin.1, bounds, crate::map::CENTER_Y_FRAC)?;
+        let dx = f32::from(p.x - pos.x);
+        let dy = f32::from(p.y - pos.y);
+        if (dx * dx + dy * dy).sqrt() > 18.0 {
+            return None;
+        }
+        let label = self
+            .offline_label
+            .clone()
+            .unwrap_or_else(|| self.tr("Your location"));
+        Some((
+            origin.0,
+            origin.1,
+            None,
+            label,
+            point(p.x - bounds.left(), p.y - bounds.top()),
+        ))
+    }
+
+    /// Nearest relay city to a screen point within the (generous) hit
+    /// radius. Returns (lat, lon, constraint, label, screen pos).
+    #[allow(clippy::type_complexity)]
     pub fn nearest_city(
         &self,
         pos: Point<Pixels>,
-    ) -> Option<(f64, f64, LocationConstraint)> {
+    ) -> Option<(f64, f64, LocationConstraint, String, Point<Pixels>)> {
         let bounds = self.map_bounds?;
         let list = self.relay_list.as_ref()?;
         let (clat, clon, zoom) = self.effective_camera();
@@ -1127,7 +1266,8 @@ impl MullvadApp {
             bounds,
             crate::map::CENTER_Y_FRAC,
         );
-        let mut best: Option<(f32, f64, f64, LocationConstraint)> = None;
+        let mut best: Option<(f32, f64, f64, LocationConstraint, String, Point<Pixels>)> =
+            None;
         for country in &list.countries {
             for city in &country.cities {
                 let Some(p) = proj.project_lat_lon(city.latitude, city.longitude) else {
@@ -1136,7 +1276,15 @@ impl MullvadApp {
                 let dx = f32::from(p.x - pos.x);
                 let dy = f32::from(p.y - pos.y);
                 let dist = (dx * dx + dy * dy).sqrt();
-                if dist < 22.0 && best.as_ref().is_none_or(|(bd, _, _, _)| dist < *bd) {
+                if dist < 22.0 && best.as_ref().is_none_or(|(bd, ..)| dist < *bd) {
+                    let label = format!(
+                        "{}, {}",
+                        crate::i18n::translate_relay(
+                            &self.effective_locale(),
+                            &city.name
+                        ),
+                        self.country_name(&country.code)
+                    );
                     best = Some((
                         dist,
                         city.latitude,
@@ -1145,11 +1293,13 @@ impl MullvadApp {
                             country.code.clone(),
                             city.code.clone(),
                         )),
+                        label,
+                        point(p.x - bounds.left(), p.y - bounds.top()),
                     ));
                 }
             }
         }
-        best.map(|(_, la, lo, c)| (la, lo, c))
+        best.map(|(_, la, lo, c, label, sp)| (la, lo, c, label, sp))
     }
 
     pub fn on_map_click(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) {
@@ -1162,7 +1312,9 @@ impl MullvadApp {
         if self.map_bounds.is_none() || self.relay_list.is_none() {
             return;
         }
-        if let Some((_, _, loc)) = self.nearest_city(pos) {
+        if let Some((_, _, loc, _, _)) = self.nearest_marker(pos)
+            && let Some(loc) = loc
+        {
             self.set_location_constraint(loc);
             cx.notify();
         }
@@ -1612,6 +1764,20 @@ impl MullvadApp {
                         if let Some(loc) = location {
                             let (la, lo) = (loc.latitude, loc.longitude);
                             self.offline_location = Some((la, lo));
+                            // Label for the origin marker tooltip: city,
+                            // country (resolved from the relay list when
+                            // the daemon reports bare codes).
+                            self.offline_label = {
+                                let country =
+                                    self.geo_country_label(&loc.country);
+                                match &loc.city {
+                                    Some(ci) => {
+                                        let city = self.city_name(&loc.country, ci);
+                                        Some(format!("{city}, {country}"))
+                                    }
+                                    None => Some(country),
+                                }
+                            };
                             let changed = self
                                 .gui
                                 .last_known_location
