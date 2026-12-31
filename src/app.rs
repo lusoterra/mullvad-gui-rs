@@ -1343,23 +1343,6 @@ impl gpui::Render for MullvadApp {
         if self.map_anim.is_some() {
             window.request_animation_frame();
         }
-        // Keep map dragging alive when the cursor leaves the window:
-        // window-level mouse listeners (re-registered every frame).
-        {
-            let weak_move = cx.entity().downgrade();
-            window.on_mouse_event(move |ev: &MouseMoveEvent, _phase, _window, cx| {
-                let _ = weak_move.update(cx, |this, cx| this.on_map_drag_move(ev, cx));
-            });
-            let weak_up = cx.entity().downgrade();
-            window.on_mouse_event(move |ev: &MouseUpEvent, _phase, _window, _cx| {
-                if ev.button == MouseButton::Left {
-                    let _ = weak_up.update(_cx, |this, cx| {
-                        this.map_drag = None;
-                        cx.notify();
-                    });
-                }
-            });
-        }
         let nav_from = self.nav_from;
         let screen_el = div()
             .size_full()
@@ -1382,6 +1365,20 @@ impl gpui::Render for MullvadApp {
             .on_action(cx.listener(|this, _: &crate::QuitApp, _, cx| {
                 this.quit(cx);
             }))
+            // Root-level drag tracking: during a button press the pointer
+            // is grabbed by the window, so moves keep arriving even when
+            // the cursor leaves the map (or the window) mid-drag.
+            .on_mouse_move(cx.listener(|this, ev, _, cx| {
+                this.on_map_drag_move(ev, cx);
+            }))
+            .on_mouse_up(
+                gpui::MouseButton::Left,
+                cx.listener(|this, ev, _, cx| {
+                    if this.map_drag.is_some() {
+                        this.on_map_mouse_up(ev, cx);
+                    }
+                }),
+            )
             .child(screen_el)
     }
 }
