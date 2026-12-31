@@ -277,7 +277,15 @@ impl MullvadApp {
         tray_tx: Option<tokio::sync::mpsc::UnboundedSender<TrayState>>,
         gui: GuiSettings,
     ) -> Self {
-        let input = |cx: &mut Context<Self>, ph: &str| cx.new(|cx| TextInput::new(cx, ph, ""));
+        let locale = if gui.preferred_locale == "system" {
+            crate::i18n::system_locale()
+        } else {
+            gui.preferred_locale.clone()
+        };
+        let input = |cx: &mut Context<Self>, ph: &str| {
+            let ph = crate::i18n::translate(&locale, ph);
+            cx.new(|cx| TextInput::new(cx, &ph, ""))
+        };
         let this = Self {
             cmd_tx,
             tray_tx,

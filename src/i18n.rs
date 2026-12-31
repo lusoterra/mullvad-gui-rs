@@ -105,6 +105,31 @@ pub fn translate_relay(locale: &str, english_name: &str) -> String {
         .unwrap_or_else(|| english_name.to_string())
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn translates_known_msgid() {
+        assert_eq!(translate("de", "Log in"), "Anmelden");
+        assert_eq!(translate("de", "Create new account"), "Neues Konto erstellen");
+        // Unknown locale / msgid fall back to the msgid itself.
+        assert_eq!(translate("de", "No such string anywhere"), "No such string anywhere");
+        assert_eq!(translate("en", "Log in"), "Log in");
+        assert!(LOCALES.contains(&"de"));
+        assert!(LOCALES.contains(&"zh-CN"));
+    }
+
+    #[test]
+    fn plural_selects_form() {
+        let one = translate_plural("de", "1 day left", "%d days left", 1);
+        let many = translate_plural("de", "1 day left", "%d days left", 40);
+        assert!(one.contains("Tag"), "singular form: {one}");
+        assert!(many.contains("Tage"), "plural form: {many}");
+        assert!(many.contains("40"), "count substituted: {many}");
+    }
+}
+
 /// Best-effort system locale code from LANG/LC_ALL/LC_MESSAGES,
 /// normalized to one of the supported catalog codes (or "en").
 pub fn system_locale() -> String {

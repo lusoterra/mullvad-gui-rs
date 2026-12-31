@@ -286,11 +286,16 @@ impl MullvadApp {
             }
         }
         children.push(div().h(px(16.)).into_any_element());
+        let login_label = if self.busy {
+            self.tr("Logging in…")
+        } else {
+            self.tr("Log in")
+        };
         children.push(
             button(
                 cx,
                 "login-btn",
-                if self.busy { "Logging in…" } else { "Log in" },
+                &login_label,
                 BtnKind::Primary,
                 !self.busy,
                 handler(|this, _, cx| {
