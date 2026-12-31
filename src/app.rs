@@ -661,14 +661,26 @@ impl MullvadApp {
             TrayAction::Connect => self.connect(cx),
             TrayAction::Disconnect => self.disconnect(cx),
             TrayAction::Reconnect => self.reconnect(cx),
-            TrayAction::Quit => self.quit(cx),
+            TrayAction::Quit => self.quit_disconnect(cx),
+            TrayAction::QuitGui => self.quit_gui(cx),
         }
     }
 
-    pub fn quit(&mut self, cx: &mut Context<Self>) {
+    /// Quit the GUI only. The daemon keeps running and the tunnel stays up.
+    pub fn quit_gui(&mut self, cx: &mut Context<Self>) {
         self.quitting = true;
         self.gui.save();
         cx.quit();
+    }
+
+    /// Disconnect the tunnel, then quit the GUI.
+    pub fn quit_disconnect(&mut self, cx: &mut Context<Self>) {
+        self.send(DaemonCmd::Disconnect);
+        self.quit_gui(cx);
+    }
+
+    pub fn quit(&mut self, cx: &mut Context<Self>) {
+        self.quit_gui(cx);
     }
 
     pub fn show_window(&mut self, cx: &mut Context<Self>) {

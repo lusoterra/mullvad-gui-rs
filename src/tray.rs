@@ -58,10 +58,11 @@ pub enum TrayAction {
     Disconnect,
     Reconnect,
     Quit,
+    /// Quit the GUI only, leaving the tunnel connected (daemon keeps running).
+    QuitGui,
 }
 
 type ActionTx = mpsc::UnboundedSender<TrayAction>;
-type StateRx = mpsc::UnboundedReceiver<TrayState>;
 
 struct MullvadTray {
     state: TrayState,
@@ -71,12 +72,11 @@ struct MullvadTray {
 }
 
 struct IconSet {
-    normal: Vec<Vec<ksni::Icon>>,   // unsecured placeholder / secured lock-1
-    securing: Vec<Vec<ksni::Icon>>, // frames 1..10
-    secured: Vec<Vec<ksni::Icon>>,
-    notification: Vec<Vec<ksni::Icon>>,
-    white: Vec<ksni::Icon>,
-    placeholder_mono: Vec<ksni::Icon>,
+    /// Four frame sets indexed by (monochromatic, notification):
+    /// [color, white, color_notification, white_notification], each with
+    /// 10 frames lock-1..lock-10 (upstream `tray-icon-controller.ts`).
+    sets: [Vec<Vec<ksni::Icon>>; 4],
+    placeholder: Vec<ksni::Icon>,
 }
 
 fn decode_png(bytes: &[u8]) -> Option<ksni::Icon> {
@@ -94,119 +94,92 @@ fn decode_png(bytes: &[u8]) -> Option<ksni::Icon> {
     })
 }
 
-fn load_set(names: &[&str]) -> Vec<Vec<ksni::Icon>> {
-    names
-        .iter()
-        .filter_map(|name| {
-            let bytes = MENUBAR_DIR.with(|dir| std::fs::read(dir.join(name)).ok());
-            decode_png(&bytes?).map(|icon| vec![icon])
-        })
-        .collect()
-}
-
-thread_local! {
-    static MENUBAR_DIR: std::path::PathBuf = {
-        // The menubar PNGs are embedded via include_bytes in `icon_bytes`
-        // below; this thread-local exists only to keep `load_set` simple in
-        // dev builds where we read from disk. It is replaced by embedded
-        // bytes in `IconSet::load`.
-        std::path::PathBuf::from("assets/images/menubar-linux")
-    };
-}
-
-const LOCK_FRAMES: [&str; 10] = [
-    "lock-1.png",
-    "lock-2.png",
-    "lock-3.png",
-    "lock-4.png",
-    "lock-5.png",
-    "lock-6.png",
-    "lock-7.png",
-    "lock-8.png",
-    "lock-9.png",
-    "lock-10.png",
-];
-
 macro_rules! png {
     ($name:literal) => {
         include_bytes!(concat!("../assets/images/menubar-linux/", $name))
     };
 }
 
-fn embedded_icon(name: &str) -> Option<Vec<ksni::Icon>> {
+fn embedded_icon(name: &str) -> Option<ksni::Icon> {
     let bytes: &[u8] = match name {
         "lock-1.png" => png!("lock-1.png"),
-        "lock-2.png" => png!("lock-2.png"),
-        "lock-3.png" => png!("lock-3.png"),
-        "lock-4.png" => png!("lock-4.png"),
-        "lock-5.png" => png!("lock-5.png"),
-        "lock-6.png" => png!("lock-6.png"),
-        "lock-7.png" => png!("lock-7.png"),
-        "lock-8.png" => png!("lock-8.png"),
-        "lock-9.png" => png!("lock-9.png"),
         "lock-10.png" => png!("lock-10.png"),
+        "lock-10_notification.png" => png!("lock-10_notification.png"),
+        "lock-10_white.png" => png!("lock-10_white.png"),
+        "lock-10_white_notification.png" => png!("lock-10_white_notification.png"),
         "lock-1_notification.png" => png!("lock-1_notification.png"),
         "lock-1_white.png" => png!("lock-1_white.png"),
         "lock-1_white_notification.png" => png!("lock-1_white_notification.png"),
+        "lock-2.png" => png!("lock-2.png"),
+        "lock-2_notification.png" => png!("lock-2_notification.png"),
+        "lock-2_white.png" => png!("lock-2_white.png"),
+        "lock-2_white_notification.png" => png!("lock-2_white_notification.png"),
+        "lock-3.png" => png!("lock-3.png"),
+        "lock-3_notification.png" => png!("lock-3_notification.png"),
+        "lock-3_white.png" => png!("lock-3_white.png"),
+        "lock-3_white_notification.png" => png!("lock-3_white_notification.png"),
+        "lock-4.png" => png!("lock-4.png"),
+        "lock-4_notification.png" => png!("lock-4_notification.png"),
+        "lock-4_white.png" => png!("lock-4_white.png"),
+        "lock-4_white_notification.png" => png!("lock-4_white_notification.png"),
+        "lock-5.png" => png!("lock-5.png"),
+        "lock-5_notification.png" => png!("lock-5_notification.png"),
+        "lock-5_white.png" => png!("lock-5_white.png"),
+        "lock-5_white_notification.png" => png!("lock-5_white_notification.png"),
+        "lock-6.png" => png!("lock-6.png"),
+        "lock-6_notification.png" => png!("lock-6_notification.png"),
+        "lock-6_white.png" => png!("lock-6_white.png"),
+        "lock-6_white_notification.png" => png!("lock-6_white_notification.png"),
+        "lock-7.png" => png!("lock-7.png"),
+        "lock-7_notification.png" => png!("lock-7_notification.png"),
+        "lock-7_white.png" => png!("lock-7_white.png"),
+        "lock-7_white_notification.png" => png!("lock-7_white_notification.png"),
+        "lock-8.png" => png!("lock-8.png"),
+        "lock-8_notification.png" => png!("lock-8_notification.png"),
+        "lock-8_white.png" => png!("lock-8_white.png"),
+        "lock-8_white_notification.png" => png!("lock-8_white_notification.png"),
+        "lock-9.png" => png!("lock-9.png"),
+        "lock-9_notification.png" => png!("lock-9_notification.png"),
+        "lock-9_white.png" => png!("lock-9_white.png"),
+        "lock-9_white_notification.png" => png!("lock-9_white_notification.png"),
         "lock-placeholder.png" => png!("lock-placeholder.png"),
         _ => return None,
     };
-    decode_png(bytes).map(|i| vec![i])
+    decode_png(bytes)
 }
 
 impl IconSet {
     fn load() -> Self {
-        let frames: Vec<Vec<ksni::Icon>> = LOCK_FRAMES
-            .iter()
-            .filter_map(|n| embedded_icon(n))
-            .collect();
-        let placeholder = embedded_icon("lock-placeholder.png").unwrap_or_default();
-        let notification = embedded_icon("lock-1_notification.png").unwrap_or_default();
-        let white = embedded_icon("lock-1_white.png").unwrap_or_default();
-        let white_notification = embedded_icon("lock-1_white_notification.png").unwrap_or_default();
+        let suffixes = ["", "_white", "_notification", "_white_notification"];
+        let mut sets: [Vec<Vec<ksni::Icon>>; 4] = Default::default();
+        for (i, suffix) in suffixes.iter().enumerate() {
+            sets[i] = (1..=10)
+                .filter_map(|n| embedded_icon(&format!("lock-{n}{suffix}.png")))
+                .map(|icon| vec![icon])
+                .collect();
+        }
         Self {
-            normal: vec![placeholder.clone()],
-            securing: frames.clone(),
-            secured: vec![frames.last().cloned().unwrap_or_default()],
-            notification: vec![if white_notification.is_empty() {
-                notification.clone()
-            } else {
-                white_notification
-            }],
-            white: if white.is_empty() {
-                frames.last().cloned().unwrap_or_default()
-            } else {
-                white
-            },
-            placeholder_mono: placeholder,
+            sets,
+            placeholder: embedded_icon("lock-placeholder.png")
+                .map(|i| vec![i])
+                .unwrap_or_default(),
         }
     }
 
     fn current(&self, state: &TrayState) -> Vec<ksni::Icon> {
-        // Monochromatic tray icons (user-interface setting): use the white
-        // lock variant for the static states.
-        if state.monochrome
-            && matches!(
-                state.icon,
-                TrayIconState::Unsecured | TrayIconState::Secured
-            )
-            && !self.white.is_empty()
-        {
-            return self.white.clone();
-        }
-        let set = match state.icon {
-            TrayIconState::Unsecured => &self.normal,
-            TrayIconState::Securing => &self.securing,
-            TrayIconState::Secured => &self.secured,
-            TrayIconState::Notification => &self.notification,
-        };
+        // Upstream frame targets (tray-icon-controller.ts):
+        // unsecured -> frame 0 (lock-1), securing -> animate to frame 9
+        // (lock-10), secured -> frame 8 (lock-9).
+        let notification = state.icon == TrayIconState::Notification;
+        let set_idx = (state.monochrome as usize) + 2 * (notification as usize);
+        let set = &self.sets[set_idx];
         if set.is_empty() {
-            return self.placeholder_mono.clone();
+            return self.placeholder.clone();
         }
-        let idx = if state.icon == TrayIconState::Securing {
-            (state.frame as usize) % set.len()
-        } else {
-            0
+        let idx = match state.icon {
+            TrayIconState::Unsecured => 0,
+            TrayIconState::Securing => (state.frame.min(9)) as usize,
+            TrayIconState::Secured | TrayIconState::Notification => 8,
         };
         set[idx.min(set.len() - 1)].clone()
     }
@@ -284,6 +257,19 @@ impl ksni::Tray for MullvadTray {
             );
         }
 
+        {
+            let tx = self.tx.clone();
+            items.push(
+                StandardItem {
+                    label: "Quit GUI only".into(),
+                    activate: Box::new(move |_this: &mut Self, _| {
+                        let _ = tx.send(TrayAction::QuitGui);
+                    }),
+                    ..Default::default()
+                }
+                .into(),
+            );
+        }
         items.push(ksni::menu::MenuItem::Separator);
         items.push(
             StandardItem {
@@ -350,7 +336,3 @@ pub fn spawn_tray() -> (
     (state_tx, action_rx)
 }
 
-#[allow(dead_code)]
-fn _unused(_: StateRx) {
-    let _ = load_set(&LOCK_FRAMES);
-}

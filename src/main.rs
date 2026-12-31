@@ -202,7 +202,7 @@ fn main() {
                                 matches!(s, mullvad_types::states::TunnelState::Connecting { .. })
                             });
                                 if connecting {
-                                    this.tray_frame = (this.tray_frame + 1) % 10;
+                                    this.tray_frame = (this.tray_frame + 1).min(9);
                                     this.push_tray_state();
                                 }
                                 if animate_map
