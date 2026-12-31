@@ -272,6 +272,9 @@ pub struct MullvadApp {
     pub map_hover: bool,
     pub panel_hold: bool,
     pub panel_bounds: Option<Bounds<Pixels>>,
+    /// City lat/lon currently under the cursor (marker grows + pointer
+    /// cursor); widened hitbox vs. the drawn dot.
+    pub hover_city: Option<(f64, f64)>,
     pub ticker_started: bool,
     pub features_expanded: bool,
 
@@ -405,6 +408,7 @@ impl MullvadApp {
             map_hover: false,
             panel_hold: false,
             panel_bounds: None,
+            hover_city: None,
             ticker_started: false,
             features_expanded: false,
             nav_serial: 0,
@@ -992,7 +996,12 @@ impl MullvadApp {
 
     /// Every pointer move over the window funnels here: updates panel
     /// hover state (minimize-on-hover), the idle timer, then drags.
-    pub fn on_map_mouse_move(&mut self, ev: &MouseMoveEvent, cx: &mut Context<Self>) {
+    pub fn on_map_mouse_move(
+        &mut self,
+        ev: &MouseMoveEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let pos = ev.position;
         let contains = |b: Option<Bounds<Pixels>>| {
             b.is_some_and(|b| {
@@ -1010,6 +1019,19 @@ impl MullvadApp {
                 self.panel_hold = false;
             }
             cx.notify();
+        }
+        // City hover (not while dragging): grow the dot under the cursor
+        // and show a pointer so it's obvious what's clickable.
+        if self.map_drag.is_none() {
+            let found = if in_map && !contains(self.panel_bounds) {
+                self.nearest_city(ev.position).map(|(la, lo, _)| (la, lo))
+            } else {
+                None
+            };
+            if found != self.hover_city {
+                self.hover_city = found;
+                cx.notify();
+            }
         }
         self.on_map_drag_move(ev, cx);
     }
@@ -1076,15 +1098,14 @@ impl MullvadApp {
         cx.notify();
     }
 
-    pub fn on_map_click(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) {
-        self.touch_map();
-        if self.panel_bounds.is_some_and(|b| {
-            pos.x >= b.left() && pos.x < b.right() && pos.y >= b.top() && pos.y < b.bottom()
-        }) {
-            return;
-        }
-        let Some(bounds) = self.map_bounds else { return };
-        let Some(list) = &self.relay_list else { return };
+    /// Nearest city to a screen point within the (generous) hit radius,
+    /// in both globe and 2D projection. Returns (lat, lon, constraint).
+    pub fn nearest_city(
+        &self,
+        pos: Point<Pixels>,
+    ) -> Option<(f64, f64, LocationConstraint)> {
+        let bounds = self.map_bounds?;
+        let list = self.relay_list.as_ref()?;
         let (clat, clon, zoom) = self.effective_camera();
         let globe_cam = if self.use_globe() {
             Some(crate::globe::GlobeCamera {
@@ -1095,7 +1116,7 @@ impl MullvadApp {
         } else {
             None
         };
-        let mut best: Option<(f32, LocationConstraint)> = None;
+        let mut best: Option<(f32, f64, f64, LocationConstraint)> = None;
         for country in &list.countries {
             for city in &country.cities {
                 let p_opt = match &globe_cam {
@@ -1119,22 +1140,33 @@ impl MullvadApp {
                 let dx = f32::from(p.x - pos.x);
                 let dy = f32::from(p.y - pos.y);
                 let dist = (dx * dx + dy * dy).sqrt();
-                if dist < 16.0
-                    && best.as_ref().is_none_or(|(bd, _)| dist < *bd)
-                {
+                if dist < 22.0 && best.as_ref().is_none_or(|(bd, _, _, _)| dist < *bd) {
                     best = Some((
                         dist,
-                        LocationConstraint::Location(
-                            GeographicLocationConstraint::City(
-                                country.code.clone(),
-                                city.code.clone(),
-                            ),
-                        ),
+                        city.latitude,
+                        city.longitude,
+                        LocationConstraint::Location(GeographicLocationConstraint::City(
+                            country.code.clone(),
+                            city.code.clone(),
+                        )),
                     ));
                 }
             }
         }
-        if let Some((_, loc)) = best {
+        best.map(|(_, la, lo, c)| (la, lo, c))
+    }
+
+    pub fn on_map_click(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) {
+        self.touch_map();
+        if self.panel_bounds.is_some_and(|b| {
+            pos.x >= b.left() && pos.x < b.right() && pos.y >= b.top() && pos.y < b.bottom()
+        }) {
+            return;
+        }
+        if self.map_bounds.is_none() || self.relay_list.is_none() {
+            return;
+        }
+        if let Some((_, _, loc)) = self.nearest_city(pos) {
             self.set_location_constraint(loc);
             cx.notify();
         }
@@ -1757,8 +1789,8 @@ impl gpui::Render for MullvadApp {
             // Root-level drag tracking: during a button press the pointer
             // is grabbed by the window, so moves keep arriving even when
             // the cursor leaves the map (or the window) mid-drag.
-            .on_mouse_move(cx.listener(|this, ev, _, cx| {
-                this.on_map_mouse_move(ev, cx);
+            .on_mouse_move(cx.listener(|this, ev, window, cx| {
+                this.on_map_mouse_move(ev, window, cx);
             }))
             .on_mouse_up(
                 gpui::MouseButton::Left,

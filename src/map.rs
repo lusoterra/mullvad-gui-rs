@@ -84,17 +84,123 @@ fn circle_path(builder: &mut PathBuilder, center: Point<Pixels>, r: Pixels) {
     builder.close();
 }
 
+fn paint_circle(
+    window: &mut gpui::Window,
+    center: Point<Pixels>,
+    r: Pixels,
+    fill: Option<gpui::Hsla>,
+    stroke_w: Option<Pixels>,
+    stroke: Option<gpui::Hsla>,
+) {
+    if let Some(fill) = fill {
+        let mut b = PathBuilder::fill();
+        circle_path(&mut b, center, r);
+        if let Ok(path) = b.build() {
+            window.paint_path(path, fill);
+        }
+    }
+    if let (Some(w), Some(stroke)) = (stroke_w, stroke) {
+        let mut b = PathBuilder::stroke(w);
+        circle_path(&mut b, center, r);
+        if let Ok(path) = b.build() {
+            window.paint_path(path, stroke);
+        }
+    }
+}
+
+/// Shared marker rendering (2D map + globe): soft shadow, white outline,
+/// saturated interior for selected/current, expanding radar halo rings
+/// for the emphasized markers, and a growth ring when hovered.
+pub(crate) fn paint_marker(
+    window: &mut gpui::Window,
+    center: Point<Pixels>,
+    kind: MarkerKind,
+    pulse: f32,
+    hovered: bool,
+) {
+    let scale: f32 = if hovered { 1.35 } else { 1.0 };
+    let shadow_center = point(center.x + px(1.2), center.y + px(1.6));
+    let alpha_col = |hex: u32, a: f32| -> gpui::Hsla {
+        let mut c: gpui::Hsla = rgb(hex).into();
+        c.a = a;
+        c
+    };
+    match kind {
+        MarkerKind::City => {
+            let r = px(3.4 * scale);
+            paint_circle(window, shadow_center, r, Some(alpha_col(0x000000, 0.35)), None, None);
+            paint_circle(
+                window,
+                center,
+                r,
+                Some(alpha_col(theme::CHALK, 0.95)),
+                Some(px(1.0)),
+                Some(alpha_col(theme::WHITE, 0.9)),
+            );
+        }
+        MarkerKind::Selected | MarkerKind::Current => {
+            let (core, halo) = if kind == MarkerKind::Selected {
+                (theme::MARKER_UNSECURE, theme::MARKER_UNSECURE)
+            } else {
+                (theme::MARKER_SECURE, theme::MARKER_SECURE)
+            };
+            // Radar halo: two expanding rings, staggered by half a phase.
+            for i in 0..2 {
+                let ph = (pulse + i as f32 * 0.5) % 1.0;
+                let r = px((6.0 + ph * 15.0) * scale);
+                paint_circle(
+                    window,
+                    center,
+                    r,
+                    None,
+                    Some(px(1.5)),
+                    Some(alpha_col(halo, (1.0 - ph) * 0.45)),
+                );
+            }
+            let r = px(5.0 * scale);
+            paint_circle(window, shadow_center, r, Some(alpha_col(0x000000, 0.35)), None, None);
+            paint_circle(
+                window,
+                center,
+                r,
+                Some(rgb(core).into()),
+                Some(px(1.5)),
+                Some(alpha_col(theme::WHITE, 0.95)),
+            );
+            paint_circle(
+                window,
+                center,
+                px(2.0 * scale),
+                Some(rgb(theme::WHITE).into()),
+                None,
+                None,
+            );
+        }
+    }
+    if hovered {
+        paint_circle(
+            window,
+            center,
+            px(11.0),
+            None,
+            Some(px(1.5)),
+            Some(alpha_col(theme::WHITE, 0.9)),
+        );
+    }
+}
+
 /// Transparent canvas overlay drawing city markers on top of the rasterized
 /// landmass image. `pulse` is a 0..1 phase for the selected/current rings.
 pub fn marker_overlay(
     markers: Vec<CityMarker>,
     pulse: f32,
+    hover: Option<(f64, f64)>,
     center_lat: f64,
     center_lon: f64,
     zoom: f64,
     center_y_frac: f32,
     bounds_out: Option<WeakEntity<MullvadApp>>,
-) -> Canvas<(Vec<CityMarker>, f64, f64, f64, f32)> {
+) -> Canvas<(Vec<CityMarker>, f32, Option<(f64, f64)>, f64, f64, f64, f32)> {
     canvas(
         move |bounds, _window, cx| {
             if let Some(weak) = &bounds_out {
@@ -102,11 +208,21 @@ pub fn marker_overlay(
                     this.map_bounds = Some(bounds);
                 });
             }
-            (markers.clone(), center_lat, center_lon, zoom, center_y_frac)
+            (
+                markers.clone(),
+                pulse,
+                hover,
+                center_lat,
+                center_lon,
+                zoom,
+                center_y_frac,
+            )
         },
         move |bounds,
-              (markers, center_lat, center_lon, zoom, center_y_frac): (
+              (markers, pulse, hover, center_lat, center_lon, zoom, center_y_frac): (
             Vec<CityMarker>,
+            f32,
+            Option<(f64, f64)>,
             f64,
             f64,
             f64,
@@ -132,57 +248,8 @@ pub fn marker_overlay(
                 {
                     continue;
                 }
-                match marker.kind {
-                    MarkerKind::City => {
-                        let mut b = PathBuilder::fill();
-                        circle_path(&mut b, center, px(2.2));
-                        if let Ok(path) = b.build() {
-                            let mut col: gpui::Hsla = rgb(theme::CHALK).into();
-                            col.a = 0.75;
-                            window.paint_path(path, col);
-                        }
-                    }
-                    MarkerKind::Selected => {
-                        let r = px(6.0 + pulse * 5.0);
-                        let mut b = PathBuilder::fill();
-                        circle_path(&mut b, center, r);
-                        if let Ok(path) = b.build() {
-                            let mut col: gpui::Hsla = rgb(theme::MARKER_UNSECURE).into();
-                            col.a = 0.35 * (1.0 - pulse);
-                            window.paint_path(path, col);
-                        }
-                        let mut b = PathBuilder::fill();
-                        circle_path(&mut b, center, px(4.5));
-                        if let Ok(path) = b.build() {
-                            window.paint_path(path, rgb(theme::MARKER_UNSECURE));
-                        }
-                        let mut b = PathBuilder::fill();
-                        circle_path(&mut b, center, px(2.0));
-                        if let Ok(path) = b.build() {
-                            window.paint_path(path, rgb(theme::WHITE));
-                        }
-                    }
-                    MarkerKind::Current => {
-                        let r = px(7.0 + pulse * 6.0);
-                        let mut b = PathBuilder::fill();
-                        circle_path(&mut b, center, r);
-                        if let Ok(path) = b.build() {
-                            let mut col: gpui::Hsla = rgb(theme::MARKER_SECURE).into();
-                            col.a = 0.4 * (1.0 - pulse);
-                            window.paint_path(path, col);
-                        }
-                        let mut b = PathBuilder::fill();
-                        circle_path(&mut b, center, px(5.0));
-                        if let Ok(path) = b.build() {
-                            window.paint_path(path, rgb(theme::MARKER_SECURE));
-                        }
-                        let mut b = PathBuilder::fill();
-                        circle_path(&mut b, center, px(2.2));
-                        if let Ok(path) = b.build() {
-                            window.paint_path(path, rgb(theme::WHITE));
-                        }
-                    }
-                }
+                let hovered = hover.is_some_and(|(la, lo)| la == marker.lat && lo == marker.lon);
+                paint_marker(window, center, marker.kind, pulse, hovered);
             }
         },
     )

@@ -23,7 +23,7 @@ use gpui::{
 use image::{Frame, ImageBuffer, Rgba};
 
 use crate::app::MullvadApp;
-use crate::map::{CityMarker, MarkerKind};
+use crate::map::CityMarker;
 use crate::theme;
 
 // ---------------------------------------------------------------------------
@@ -406,12 +406,13 @@ pub fn render_image(width: u32, height: u32, bgra: Vec<u8>) -> Arc<RenderImage> 
 // Hop arcs (mirrors Android HopArc.kt)
 
 /// Lifted arc between two surface points: `normalize(lerp) * (1 + h*t*(1-t))`
-/// with `h = clamp(0.1 * chord, 0.04, 0.40)`, 48 segments.
+/// with `h = clamp(0.18 * chord, 0.05, 0.55)`, 48 segments. The lift is
+/// deliberately pronounced so traces read as airborne hops (Android-style).
 pub fn arc_points(from: (f64, f64), to: (f64, f64), segments: usize) -> Vec<Vec3> {
     let a = lat_lon_to_vec3(from.0, from.1);
     let b = lat_lon_to_vec3(to.0, to.1);
     let chord = b.sub(a);
-    let max_h = (0.1 * chord.len()).clamp(0.04, 0.40);
+    let max_h = (0.18 * chord.len()).clamp(0.05, 0.55);
     let base = 1.0001;
     (0..=segments)
         .map(|i| {
@@ -435,29 +436,11 @@ pub fn hop_visible(a: (f64, f64), b: (f64, f64)) -> bool {
 // ---------------------------------------------------------------------------
 // Canvas overlay: markers + hop arcs, forward-projected
 
-fn circle_path(builder: &mut PathBuilder, center: Point<Pixels>, r: Pixels) {
-    builder.move_to(point(center.x + r, center.y));
-    builder.arc_to(
-        point(r, r),
-        px(0.),
-        false,
-        false,
-        point(center.x - r, center.y),
-    );
-    builder.arc_to(
-        point(r, r),
-        px(0.),
-        false,
-        false,
-        point(center.x + r, center.y),
-    );
-    builder.close();
-}
-
 type GlobeOverlayState = (
     Vec<CityMarker>,
     Vec<((f64, f64), (f64, f64))>,
     f32,
+    Option<(f64, f64)>,
     GlobeCamera,
     f32,
 );
@@ -466,6 +449,7 @@ pub fn globe_overlay(
     markers: Vec<CityMarker>,
     hops: Vec<((f64, f64), (f64, f64))>,
     pulse: f32,
+    hover: Option<(f64, f64)>,
     camera: GlobeCamera,
     center_y_frac: f32,
     bounds_out: Option<WeakEntity<MullvadApp>>,
@@ -477,10 +461,10 @@ pub fn globe_overlay(
                     this.map_bounds = Some(bounds);
                 });
             }
-            (markers.clone(), hops.clone(), pulse, camera, center_y_frac)
+            (markers.clone(), hops.clone(), pulse, hover, camera, center_y_frac)
         },
         move |bounds,
-              (markers, hops, pulse, camera, center_y_frac): GlobeOverlayState,
+              (markers, hops, pulse, hover, camera, center_y_frac): GlobeOverlayState,
               window,
               _cx| {
             // Hop arcs first (under the markers), split into visible runs.
@@ -489,15 +473,19 @@ pub fn globe_overlay(
                 let mut run: Vec<Point<Pixels>> = Vec::new();
                 let mut flush = |run: &mut Vec<Point<Pixels>>| {
                     if run.len() >= 2 {
-                        let mut b = PathBuilder::stroke(px(2.));
-                        b.move_to(run[0]);
-                        for p in &run[1..] {
-                            b.line_to(*p);
-                        }
-                        if let Ok(path) = b.build() {
-                            let mut col: gpui::Hsla = rgb(theme::WHITE).into();
-                            col.a = 0.65;
-                            window.paint_path(path, col);
+                        // Glow underlay + bright core: reads as a raised
+                        // 3D trace above the surface.
+                        for (width, alpha) in [(px(5.5), 0.16f32), (px(2.2), 0.85f32)] {
+                            let mut b = PathBuilder::stroke(width);
+                            b.move_to(run[0]);
+                            for p in &run[1..] {
+                                b.line_to(*p);
+                            }
+                            if let Ok(path) = b.build() {
+                                let mut col: gpui::Hsla = rgb(theme::WHITE).into();
+                                col.a = alpha;
+                                window.paint_path(path, col);
+                            }
                         }
                     }
                     run.clear();
@@ -517,57 +505,8 @@ pub fn globe_overlay(
                 else {
                     continue;
                 };
-                match marker.kind {
-                    MarkerKind::City => {
-                        let mut b = PathBuilder::fill();
-                        circle_path(&mut b, center, px(2.2));
-                        if let Ok(path) = b.build() {
-                            let mut col: gpui::Hsla = rgb(theme::CHALK).into();
-                            col.a = 0.75;
-                            window.paint_path(path, col);
-                        }
-                    }
-                    MarkerKind::Selected => {
-                        let r = px(6.0 + pulse * 5.0);
-                        let mut b = PathBuilder::fill();
-                        circle_path(&mut b, center, r);
-                        if let Ok(path) = b.build() {
-                            let mut col: gpui::Hsla = rgb(theme::MARKER_UNSECURE).into();
-                            col.a = 0.35 * (1.0 - pulse);
-                            window.paint_path(path, col);
-                        }
-                        let mut b = PathBuilder::fill();
-                        circle_path(&mut b, center, px(4.5));
-                        if let Ok(path) = b.build() {
-                            window.paint_path(path, rgb(theme::MARKER_UNSECURE));
-                        }
-                        let mut b = PathBuilder::fill();
-                        circle_path(&mut b, center, px(2.0));
-                        if let Ok(path) = b.build() {
-                            window.paint_path(path, rgb(theme::WHITE));
-                        }
-                    }
-                    MarkerKind::Current => {
-                        let r = px(7.0 + pulse * 6.0);
-                        let mut b = PathBuilder::fill();
-                        circle_path(&mut b, center, r);
-                        if let Ok(path) = b.build() {
-                            let mut col: gpui::Hsla = rgb(theme::MARKER_SECURE).into();
-                            col.a = 0.4 * (1.0 - pulse);
-                            window.paint_path(path, col);
-                        }
-                        let mut b = PathBuilder::fill();
-                        circle_path(&mut b, center, px(5.0));
-                        if let Ok(path) = b.build() {
-                            window.paint_path(path, rgb(theme::MARKER_SECURE));
-                        }
-                        let mut b = PathBuilder::fill();
-                        circle_path(&mut b, center, px(2.2));
-                        if let Ok(path) = b.build() {
-                            window.paint_path(path, rgb(theme::WHITE));
-                        }
-                    }
-                }
+                let hovered = hover.is_some_and(|(la, lo)| la == marker.lat && lo == marker.lon);
+                crate::map::paint_marker(window, center, marker.kind, pulse, hovered);
             }
         },
     )

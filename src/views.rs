@@ -6,6 +6,7 @@ use std::collections::HashSet;
 use gpui::{
     AnyElement, ClipboardItem, Context, Div, FontWeight, Hsla, InteractiveElement, IntoElement,
     MouseButton, ParentElement, Pixels, StatefulInteractiveElement, Styled, div, img, px, rgb,
+    prelude::FluentBuilder,
 };
 use mullvad_types::constraints::Constraint;
 use mullvad_types::relay_constraints::{
@@ -759,6 +760,7 @@ impl MullvadApp {
                 .flex_1()
                 .overflow_hidden()
                 .bg(rgb(SPACE))
+                .when(self.hover_city.is_some(), |d| d.cursor_pointer())
                 .on_scroll(cx.listener(|this, ev, _, cx| {
                     this.on_map_wheel(ev, cx);
                 }))
@@ -768,8 +770,8 @@ impl MullvadApp {
                         this.on_map_drag_start(ev, cx);
                     }),
                 )
-                .on_mouse_move(cx.listener(|this, ev, _, cx| {
-                    this.on_map_mouse_move(ev, cx);
+                .on_mouse_move(cx.listener(|this, ev, window, cx| {
+                    this.on_map_mouse_move(ev, window, cx);
                 }))
                 .on_mouse_up(
                     MouseButton::Left,
@@ -789,6 +791,7 @@ impl MullvadApp {
                     markers,
                     hops,
                     pulse,
+                    self.hover_city,
                     camera,
                     crate::map::CENTER_Y_FRAC,
                     Some(weak),
@@ -800,6 +803,7 @@ impl MullvadApp {
                 .flex_1()
                 .overflow_hidden()
                 .bg(rgb(SPACE))
+                .when(self.hover_city.is_some(), |d| d.cursor_pointer())
                 .on_scroll(cx.listener(|this, ev, _, cx| {
                     this.on_map_wheel(ev, cx);
                 }))
@@ -809,8 +813,8 @@ impl MullvadApp {
                         this.on_map_drag_start(ev, cx);
                     }),
                 )
-                .on_mouse_move(cx.listener(|this, ev, _, cx| {
-                    this.on_map_mouse_move(ev, cx);
+                .on_mouse_move(cx.listener(|this, ev, window, cx| {
+                    this.on_map_mouse_move(ev, window, cx);
                 }))
                 .on_mouse_up(
                     MouseButton::Left,
@@ -836,6 +840,7 @@ impl MullvadApp {
                 .child(div().absolute().inset_0().child(marker_overlay(
                     markers,
                     pulse,
+                    self.hover_city,
                     center_lat,
                     center_lon,
                     zoom,
