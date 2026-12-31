@@ -254,9 +254,10 @@ pub struct MullvadApp {
     pub map_bounds: Option<Bounds<Pixels>>,
     pub features_expanded: bool,
 
-    // Screen slide transitions.
+    // Screen slide transitions (offsets mirror the official client's
+    // view-transition directions; see transitions in upstream Electron).
     pub nav_serial: u64,
-    pub nav_back: bool,
+    pub nav_from: (f32, f32),
 }
 
 #[derive(Debug, Clone)]
@@ -366,7 +367,7 @@ impl MullvadApp {
             map_bounds: None,
             features_expanded: false,
             nav_serial: 0,
-            nav_back: false,
+            nav_from: (0.0, 480.0),
         };
         this
     }
@@ -415,7 +416,8 @@ impl MullvadApp {
 
     pub fn navigate(&mut self, target: Screen, cx: &mut Context<Self>) {
         self.nav_serial += 1;
-        self.nav_back = false;
+        // Push: new screen slides in from the right.
+        self.nav_from = (320.0, 0.0);
         if target != self.screen {
             self.history.push(self.screen.clone());
             self.screen = target;
@@ -428,7 +430,8 @@ impl MullvadApp {
 
     pub fn replace_screen(&mut self, target: Screen, cx: &mut Context<Self>) {
         self.nav_serial += 1;
-        self.nav_back = false;
+        // Show (root replacement / first load): slides up from the bottom.
+        self.nav_from = (0.0, 480.0);
         self.screen = target;
         self.history.clear();
         self.scroll = ScrollHandle::default();
@@ -438,8 +441,13 @@ impl MullvadApp {
 
     pub fn go_back(&mut self, cx: &mut Context<Self>) {
         self.nav_serial += 1;
-        self.nav_back = true;
         let target = self.history.pop().unwrap_or_else(|| self.screen.parent());
+        // Pop: slide in from the left; returning to a root screen dismisses
+        // downward from the top (upstream TransitionType::dismiss).
+        self.nav_from = match target {
+            Screen::Main | Screen::Login | Screen::Launch => (0.0, -28.0),
+            _ => (-106.0, 0.0),
+        };
         self.screen = target;
         self.scroll = ScrollHandle::default();
         self.banner = None;
@@ -1351,19 +1359,17 @@ impl gpui::Render for MullvadApp {
                 }
             });
         }
-        let nav_back = self.nav_back;
+        let nav_from = self.nav_from;
         let screen_el = div()
             .size_full()
             .with_animation(
                 ("screen", self.nav_serial),
-                Animation::new(std::time::Duration::from_millis(220)).with_easing(ease_in_out),
+                Animation::new(std::time::Duration::from_millis(450)).with_easing(ease_in_out),
                 move |el, delta| {
-                    let off = if nav_back {
-                        (delta - 1.0) * 28.0
-                    } else {
-                        (1.0 - delta) * 28.0
-                    };
-                    el.top(px(off)).opacity(delta)
+                    let remain = 1.0 - delta;
+                    el.left(px(nav_from.0 * remain))
+                        .top(px(nav_from.1 * remain))
+                        .opacity(delta)
                 },
             )
             .child(self.render_screen(cx));
