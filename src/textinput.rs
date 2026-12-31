@@ -11,7 +11,7 @@ use gpui::{
     EntityInputHandler, FocusHandle, Focusable, GlobalElementId, InspectorElementId, KeyBinding,
     LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point,
     ShapedLine, SharedString, Style, TextRun, UTF16Selection, UnderlineStyle, Window, actions,
-    black, div, fill, point, prelude::*, px, relative, rgba, size,
+    div, fill, point, prelude::*, px, relative, rgba, size,
 };
 use unicode_segmentation::*;
 
@@ -734,15 +734,4 @@ impl Render for TextInput {
             .text_size(px(14.))
             .line_height(px(20.))
     }
-}
-
-/// Helper used by views: create a text input entity with placeholder/initial text.
-pub fn make_input(cx: &mut App, placeholder: &str, initial: &str) -> Entity<TextInput> {
-    cx.new(|cx| TextInput::new(cx, placeholder, initial))
-}
-
-/// Silence the unused-import warning for `black` on some feature sets.
-#[allow(dead_code)]
-fn _unused() {
-    let _ = black();
 }

@@ -3,8 +3,8 @@
 //! app entity.
 
 use gpui::{
-    Animation, AnimationExt, AnyElement, App, Context, Div, FontWeight, InteractiveElement,
-    IntoElement, MouseButton, ParentElement, Pixels, Styled, Window, div, ease_in_out, px, rgb,
+    AnyElement, App, Context, Div, FontWeight, InteractiveElement,
+    IntoElement, MouseButton, ParentElement, Pixels, Styled, Window, div, px, rgb,
     svg,
 };
 
@@ -53,7 +53,6 @@ pub fn icon_btn(
 #[derive(Clone, Copy, PartialEq)]
 pub enum BtnKind {
     Primary,
-    Action,
     Ghost,
     Danger,
     Green,
@@ -69,7 +68,6 @@ pub fn button(
 ) -> AnyElement {
     let (bg, hover_bg, fg) = match kind {
         BtnKind::Primary => (BLUE_80, BLUE_60, WHITE),
-        BtnKind::Action => (BLUE, BLUE_40, WHITE),
         BtnKind::Ghost => (BLUE_10, BLUE_20, WHITE),
         BtnKind::Danger => (RED_80, RED, WHITE),
         BtnKind::Green => (GREEN_80, GREEN, WHITE),
@@ -284,42 +282,6 @@ pub fn radio_row(
     setting_row(row_label(title, subtitle), dot, Some(on_click), cx)
 }
 
-pub fn chip(
-    cx: &mut Context<MullvadApp>,
-    id: &str,
-    label: &str,
-    selected: bool,
-    on_click: Handler,
-) -> AnyElement {
-    div()
-        .id(id.to_string())
-        .px(px(10.))
-        .py(px(5.))
-        .rounded_full()
-        .border_1()
-        .border_color(if selected { gpui::Hsla::from(rgb(CHALK)) } else { a(WHITE, 0.35) })
-        .bg(if selected { rgb(BLUE_60) } else { rgb(BLUE_10) })
-        .text_size(px(13.))
-        .text_color(rgb(WHITE))
-        .cursor_pointer()
-        .child(label.to_string())
-        .on_mouse_up(
-            MouseButton::Left,
-            cx.listener(move |this, _, w, cx| on_click(this, w, cx)),
-        )
-        .into_any_element()
-}
-
-pub fn card(children: Vec<AnyElement>) -> Div {
-    div()
-        .w_full()
-        .rounded(px(8.))
-        .bg(a(BLUE_10, 0.9))
-        .flex()
-        .flex_col()
-        .children(children)
-}
-
 pub fn info_banner(text: &str, kind: &str) -> Div {
     let (bg, icon_name) = match kind {
         "error" => (RED_40, "icon-alert-circle"),
@@ -351,19 +313,6 @@ pub fn spinner(size: Pixels) -> gpui::Svg {
     icon("icon-reconnect", size).text_color(rgb(WHITE))
 }
 
-pub fn pulsing_text(text: &str) -> AnyElement {
-    div()
-        .with_animation(
-            "pulse-text",
-            Animation::new(std::time::Duration::from_millis(900)).repeat(),
-            |el, delta| el.opacity(0.35 + 0.65 * ease_in_out(delta)),
-        )
-        .child(text.to_string())
-        .into_any_element()
-}
-
-/// Screen chrome used by the Electron app: colored header with back button
-/// (when not at root), title, and optional right-side action.
 pub fn screen_header(
     cx: &mut Context<MullvadApp>,
     title: &str,

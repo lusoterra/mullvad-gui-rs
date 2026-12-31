@@ -7,6 +7,16 @@ description = "Native Linux GUI for Mullvad VPN daemon, built with GPUI (no Elec
 license = "AGPL-3.0-or-later"
 homepage = "https://github.com/mullvad/mullvadvpn-app"
 
+[features]
+default = []
+# Passthrough for the daemon client crates (matches mullvad-cli). Not enabled
+# by default: the Electron GUI has no custom-VPN UI either.
+custom-vpn = [
+    "mullvad-management-interface/custom-vpn",
+    "mullvad-types/custom-vpn",
+    "talpid-types/custom-vpn",
+]
+
 [[bin]]
 name = "mullvad-gui-rs"
 path = "src/main.rs"

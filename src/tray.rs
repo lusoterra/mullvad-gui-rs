@@ -16,7 +16,6 @@ pub enum TrayIconState {
     Securing,
     Secured,
     Notification,
-    NotificationSecured,
 }
 
 #[derive(Debug, Clone)]
@@ -49,6 +48,7 @@ impl Default for TrayState {
 pub enum TrayAction {
     /// Left-click on the tray icon, with screen coordinates as a hint for
     /// window placement, plus the XDG activation token (Wayland).
+    #[allow(dead_code)]
     Activate {
         x: i32,
         y: i32,
@@ -75,7 +75,7 @@ struct IconSet {
     securing: Vec<Vec<ksni::Icon>>, // frames 1..10
     secured: Vec<Vec<ksni::Icon>>,
     notification: Vec<Vec<ksni::Icon>>,
-    notification_secured: Vec<Vec<ksni::Icon>>,
+    white: Vec<ksni::Icon>,
     placeholder_mono: Vec<ksni::Icon>,
 }
 
@@ -173,22 +173,32 @@ impl IconSet {
             } else {
                 white_notification
             }],
-            notification_secured: vec![if white.is_empty() {
+            white: if white.is_empty() {
                 frames.last().cloned().unwrap_or_default()
             } else {
                 white
-            }],
+            },
             placeholder_mono: placeholder,
         }
     }
 
     fn current(&self, state: &TrayState) -> Vec<ksni::Icon> {
+        // Monochromatic tray icons (user-interface setting): use the white
+        // lock variant for the static states.
+        if state.monochrome
+            && matches!(
+                state.icon,
+                TrayIconState::Unsecured | TrayIconState::Secured
+            )
+            && !self.white.is_empty()
+        {
+            return self.white.clone();
+        }
         let set = match state.icon {
             TrayIconState::Unsecured => &self.normal,
             TrayIconState::Securing => &self.securing,
             TrayIconState::Secured => &self.secured,
             TrayIconState::Notification => &self.notification,
-            TrayIconState::NotificationSecured => &self.notification_secured,
         };
         if set.is_empty() {
             return self.placeholder_mono.clone();

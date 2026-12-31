@@ -1701,6 +1701,24 @@ impl MullvadApp {
             children.push(divider().into_any_element());
         }
         children.push(div().h(px(10.)).into_any_element());
+        if self.api_methods.iter().any(|m| m.as_custom().is_some()) {
+            children.push(
+                button(
+                    cx,
+                    "api-clear-custom",
+                    "Remove all custom methods",
+                    BtnKind::Danger,
+                    true,
+                    handler(|this, _, cx| {
+                        this.send(DaemonCmd::ClearCustomAccessMethods);
+                        this.send(DaemonCmd::FetchAccessMethods);
+                        cx.notify();
+                    }),
+                )
+                .into_any_element(),
+            );
+            children.push(div().h(px(10.)).into_any_element());
+        }
         children.push(
             button(
                 cx,

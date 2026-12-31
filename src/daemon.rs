@@ -42,7 +42,6 @@ pub enum DaemonCmd {
         account: String,
         device_id: String,
     },
-    UpdateDevice,
     SetRelaySettings(RelaySettings),
     SetObfuscationSettings(ObfuscationSettings),
     SetAllowLan(bool),
@@ -61,11 +60,9 @@ pub enum DaemonCmd {
     ApplyJsonSettings(String),
     ExportJsonSettings,
     ResetSettings(SettingsKeyList),
-    FactoryReset,
     CreateCustomList(String),
     DeleteCustomList(CustomListId),
     UpdateCustomList(CustomList),
-    ClearCustomLists,
     AddAccessMethod {
         name: String,
         enabled: bool,
@@ -84,11 +81,8 @@ pub enum DaemonCmd {
     SetRotationInterval(Duration),
     ResetRotationInterval,
     GetSplitTunnelProcesses,
-    AddSplitTunnelProcess(i32),
     RemoveSplitTunnelProcess(i32),
     ClearSplitTunnelProcesses,
-    UpdateRelayLocations,
-    GetMigrationEvent,
     ClearMigrationMessage,
     FetchVersionInfo,
     GetWwwAuthToken,
@@ -229,9 +223,7 @@ async fn run(
         {
             let tx = event_tx.clone();
             tokio::spawn(async move {
-                if let Ok(mut raw) =
-                    mullvad_management_interface::new_management_service_client().await
-                {
+                if let Some(mut raw) = raw_client().await {
                     if let Ok(resp) = raw.get_migration_event(()).await {
                         let pending = resp.into_inner().scenario != Some(0);
                         let _ = tx.send(UiEvent::MigrationPending(pending));
@@ -256,7 +248,7 @@ async fn run(
         let mut upgrade_task: Option<tokio::task::JoinHandle<()>> = None;
 
         // Inner loop: multiplex daemon events and UI commands.
-        'connected: loop {
+        loop {
             tokio::select! {
                 ev = stream.next() => {
                     match ev {
@@ -395,7 +387,6 @@ async fn execute(
             let dev = DeviceId::from(device_id);
             fire!(client.remove_device(acc, dev), "Remove device")
         }
-        DaemonCmd::UpdateDevice => fire!(client.update_device(), "Update device"),
         DaemonCmd::SetRelaySettings(s) => fire!(client.set_relay_settings(s), "Set relay settings"),
         DaemonCmd::SetObfuscationSettings(s) => {
             fire!(
@@ -451,7 +442,6 @@ async fn execute(
             }
         },
         DaemonCmd::ResetSettings(keys) => fire!(client.reset_settings(keys), "Reset settings"),
-        DaemonCmd::FactoryReset => fire!(client.factory_reset(), "Factory reset"),
         DaemonCmd::CreateCustomList(name) => {
             fire!(client.create_custom_list(name), "Create custom list")
         }
@@ -461,7 +451,6 @@ async fn execute(
         DaemonCmd::UpdateCustomList(list) => {
             fire!(client.update_custom_list(list), "Update custom list")
         }
-        DaemonCmd::ClearCustomLists => fire!(client.clear_custom_lists(), "Clear custom lists"),
         DaemonCmd::AddAccessMethod {
             name,
             enabled,
@@ -569,9 +558,6 @@ async fn execute(
                 Err(lost)
             }
         },
-        DaemonCmd::AddSplitTunnelProcess(pid) => {
-            fire!(client.add_split_tunnel_process(pid), "Exclude process")
-        }
         DaemonCmd::RemoveSplitTunnelProcess(pid) => {
             fire!(client.remove_split_tunnel_process(pid), "Include process")
         }
@@ -580,13 +566,6 @@ async fn execute(
                 client.clear_split_tunnel_processes(),
                 "Clear split tunneling"
             )
-        }
-        DaemonCmd::UpdateRelayLocations => {
-            fire!(client.update_relay_locations(), "Update relay locations")
-        }
-        DaemonCmd::GetMigrationEvent => {
-            let _ = event_tx.send(UiEvent::MigrationPending(raw_migration_pending().await));
-            Ok(())
         }
         DaemonCmd::ClearMigrationMessage => match raw_clear_migration().await {
             Ok(()) => Ok(()),
@@ -678,6 +657,11 @@ fn is_conn_error(e: &RpcError) -> bool {
 
 // ---------- Raw tonic calls for RPCs without a MullvadProxyClient wrapper ----------
 
+// The typed MullvadProxyClient does not expose a few RPCs (migration,
+// recents toggle, app upgrade, WWW auth token, Shadowsocks ciphers), so for
+// those we use the raw tonic client from the same crate. That constructor is
+// marked deprecated in favor of MullvadProxyClient upstream.
+#[allow(deprecated)]
 async fn raw_client() -> Option<mullvad_management_interface::ManagementServiceClient> {
     mullvad_management_interface::new_management_service_client()
         .await
@@ -690,16 +674,6 @@ async fn raw_set_enable_recents(enabled: bool) -> Result<(), String> {
         .await
         .map_err(|e| format!("Set recents: {e}"))?;
     Ok(())
-}
-
-async fn raw_migration_pending() -> bool {
-    let Some(mut raw) = raw_client().await else {
-        return false;
-    };
-    match raw.get_migration_event(()).await {
-        Ok(resp) => resp.into_inner().scenario != Some(0),
-        Err(_) => false,
-    }
 }
 
 async fn raw_clear_migration() -> Result<(), String> {

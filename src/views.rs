@@ -51,7 +51,6 @@ impl MullvadApp {
             Screen::Expired => self.expired_view(cx),
             Screen::RedeemVoucher => self.redeem_voucher_view(cx),
             Screen::VoucherSuccess => self.voucher_success_view(cx),
-            Screen::TimeAdded => self.voucher_success_view(cx),
             Screen::SetupFinished => self.setup_finished_view(cx),
             Screen::Settings => self.settings_hub_view(cx),
             Screen::InterfaceSettings => self.interface_settings_view(cx),
@@ -817,6 +816,34 @@ impl MullvadApp {
 
         // Recents + custom lists (hidden while searching).
         if !query_active {
+            children.push(section_title("Recent locations").into_any_element());
+            {
+                let recents_enabled = self
+                    .settings
+                    .as_ref()
+                    .and_then(|s| s.recents.clone())
+                    .is_some();
+                children.push(
+                    toggle_row(
+                        cx,
+                        "recents-toggle",
+                        "Save recent locations",
+                        None,
+                        recents_enabled,
+                        true,
+                        handler(|this, _, cx| {
+                            let enabled = this
+                                .settings
+                                .as_ref()
+                                .and_then(|s| s.recents.clone())
+                                .is_some();
+                            this.send(DaemonCmd::SetEnableRecents(!enabled));
+                            cx.notify();
+                        }),
+                    )
+                    .into_any_element(),
+                );
+            }
             if let Some(recents) = self.settings.as_ref().and_then(|s| s.recents.clone()) {
                 let entries: Vec<LocationConstraint> = if self.picking_entry {
                     recents
@@ -831,7 +858,6 @@ impl MullvadApp {
                     recents.exits.clone()
                 };
                 if !entries.is_empty() {
-                    children.push(section_title("Recent locations").into_any_element());
                     for loc in entries {
                         let label = self.location_label(&loc);
                         let selected = self.is_selected(&loc);

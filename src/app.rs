@@ -44,7 +44,6 @@ pub enum Screen {
     Expired,
     RedeemVoucher,
     VoucherSuccess,
-    TimeAdded,
     SetupFinished,
     Settings,
     InterfaceSettings,
@@ -86,7 +85,6 @@ impl Screen {
             | Screen::Expired
             | Screen::RedeemVoucher
             | Screen::VoucherSuccess
-            | Screen::TimeAdded
             | Screen::SetupFinished
             | Screen::Settings
             | Screen::MigratedSettings => Screen::Main,
@@ -129,7 +127,6 @@ impl Screen {
             Screen::Expired => "Out of time",
             Screen::RedeemVoucher => "Redeem voucher",
             Screen::VoucherSuccess => "Voucher redeemed",
-            Screen::TimeAdded => "Time added",
             Screen::SetupFinished => "Account created",
             Screen::Settings => "Settings",
             Screen::InterfaceSettings => "User interface",
@@ -193,7 +190,6 @@ pub struct MullvadApp {
     pub filter_ownership: Option<Ownership>,
     pub filter_providers: HashSet<String>,
     pub filter_entry: bool,
-    pub creating_custom_list_for: Option<LocationConstraint>,
     pub creating_list: bool,
     pub editing_custom_list: Option<mullvad_types::custom_list::Id>,
     /// 0 = SOCKS5 local, 1 = SOCKS5 remote, 2 = Shadowsocks
@@ -229,7 +225,6 @@ pub struct MullvadApp {
     pub location_search_input: Entity<TextInput>,
     pub custom_dns_input: Entity<TextInput>,
     pub mtu_input: Entity<TextInput>,
-    pub port_input: Entity<TextInput>,
     pub custom_list_name_input: Entity<TextInput>,
     pub api_name_input: Entity<TextInput>,
     pub api_address_input: Entity<TextInput>,
@@ -257,7 +252,7 @@ impl MullvadApp {
         gui: GuiSettings,
     ) -> Self {
         let input = |cx: &mut Context<Self>, ph: &str| cx.new(|cx| TextInput::new(cx, ph, ""));
-        let mut this = Self {
+        let this = Self {
             cmd_tx,
             tray_tx,
             gui,
@@ -285,7 +280,6 @@ impl MullvadApp {
             filter_ownership: None,
             filter_providers: HashSet::new(),
             filter_entry: false,
-            creating_custom_list_for: None,
             creating_list: false,
             editing_custom_list: None,
             api_proxy_kind: 1,
@@ -312,7 +306,6 @@ impl MullvadApp {
             location_search_input: input(cx, "Search"),
             custom_dns_input: input(cx, "DNS server IP address"),
             mtu_input: input(cx, "MTU (empty = automatic)"),
-            port_input: input(cx, "Port (empty = automatic)"),
             custom_list_name_input: input(cx, "List name"),
             api_name_input: input(cx, "Name"),
             api_address_input: input(cx, "Address"),
@@ -461,13 +454,6 @@ impl MullvadApp {
         match &self.device_state {
             DeviceState::LoggedIn(ad) => Some(ad.account_number.to_string()),
             _ => self.account_history.last().cloned(),
-        }
-    }
-
-    pub fn logout_number(&self) -> Option<String> {
-        match &self.device_state {
-            DeviceState::LoggedIn(ad) => Some(ad.account_number.to_string()),
-            _ => None,
         }
     }
 
