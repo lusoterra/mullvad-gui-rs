@@ -1357,7 +1357,17 @@ impl MullvadApp {
     pub fn quit_gui(&mut self, cx: &mut Context<Self>) {
         self.quitting = true;
         self.gui.save();
-        cx.quit();
+        // Destroy the window(s) while the Wayland connection is still
+        // alive, then quit: dropping the app with windows open segfaults
+        // in the platform teardown (gpui issue #229). Deferred to a task
+        // so we are not removing the window from inside its own listener.
+        cx.spawn(async move |_this, cx| {
+            cx.update(|app| {
+                crate::remove_all_windows(app);
+                app.quit();
+            })
+        })
+        .detach();
     }
 
     /// Disconnect the tunnel, then quit the GUI.

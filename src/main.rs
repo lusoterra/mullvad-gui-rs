@@ -30,6 +30,8 @@ mod views;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use mullvad_management_interface::client::DaemonEvent;
+
 use gpui::{
     AnyWindowHandle, App, AppContext, Bounds, Global, KeyBinding, Pixels, Point, QuitMode,
     TitlebarOptions, WeakEntity, WindowBackgroundAppearance, WindowBounds, WindowKind,
@@ -39,8 +41,8 @@ use gpui::{
 };
 use gpui_platform::application;
 
-use crate::daemon::{CmdTx, DaemonCmd};
-use crate::tray::TrayAction;
+use crate::daemon::{CmdTx, DaemonCmd, UiEvent};
+use crate::tray::{TrayAction, TrayIconState};
 
 actions!(mullvad_app, [QuitApp]);
 
@@ -69,6 +71,23 @@ pub struct WinState {
     /// Last window scale factor reported by GPUI (for interpreting tray
     /// activation coordinates, which may be physical pixels).
     last_scale: f32,
+    /// Tunnel-state mirror kept alive even with no window, so the tray
+    /// icon shows the daemon state from startup (no red lock while the
+    /// window is closed, no animation replay on the first open).
+    tunnel_state: Option<mullvad_types::states::TunnelState>,
+    /// Tray lock frame for the windowless mirror (the view drives its
+    /// own frame while a window exists).
+    tray_frame: u8,
+    /// Set once the first tunnel state has been observed; the first
+    /// state snaps the frame instead of walking the lock animation.
+    tray_has_state: bool,
+    /// Monotonic window generation: bumped on every hide/remove. An open
+    /// completing for an older generation removes its stale window
+    /// instead of clobbering the current handle.
+    win_gen: u64,
+    /// When `opening` was set; a watchdog clears a stuck flag (open that
+    /// never resolved) so the tray can still reopen the window.
+    opening_since: Option<std::time::Instant>,
 }
 
 #[derive(Clone)]
@@ -236,6 +255,77 @@ pub fn placement_for_point(cx: &App, x: i32, y: i32) -> (PanelEdge, f32, f32, f3
     (edge, thickness, margin_right, margin_top_along)
 }
 
+fn tray_frame_target(state: &Option<mullvad_types::states::TunnelState>) -> u8 {
+    match state.as_ref() {
+        Some(mullvad_types::states::TunnelState::Connected { .. }) => 8,
+        Some(mullvad_types::states::TunnelState::Connecting { .. }) => 9,
+        _ => 0,
+    }
+}
+
+/// Push a tray update computed from the windowless state mirror.
+fn tray_push_stateless(st: &WinState) {
+    let Some(tx) = &st.tray_tx else { return };
+    use mullvad_types::states::TunnelState;
+    let (icon, connected, connecting, disconnected) = match &st.tunnel_state {
+        Some(TunnelState::Connected { .. }) => (TrayIconState::Secured, true, false, false),
+        Some(TunnelState::Connecting { .. }) => (TrayIconState::Securing, false, true, false),
+        Some(TunnelState::Error(_)) => (TrayIconState::Notification, false, false, true),
+        _ => (TrayIconState::Unsecured, false, false, true),
+    };
+    let mut icon = icon;
+    let target = tray_frame_target(&st.tunnel_state);
+    if icon != TrayIconState::Notification && st.tray_frame != target {
+        icon = TrayIconState::Securing;
+    }
+    let mut tooltip = "Mullvad VPN".to_string();
+    if connected || connecting {
+        tooltip = "Mullvad VPN - Connected".into();
+    } else if matches!(st.tunnel_state.as_ref(), Some(TunnelState::Disconnected { .. })) {
+        tooltip = "Mullvad VPN - Disconnected".into();
+    }
+    let _ = tx.send(crate::tray::TrayState {
+        icon,
+        frame: st.tray_frame,
+        tooltip,
+        connected,
+        connecting,
+        disconnected,
+        monochrome: st.gui.monochromatic_icon,
+    });
+}
+
+/// Remove every open window (used on quit: destroying windows while the
+/// Wayland connection is still alive avoids a teardown segfault when the
+/// app drops with windows open - see gpui issue #229).
+pub fn remove_all_windows(cx: &mut App) {
+    let handle = {
+        let g = cx.global::<WindowGlobal>();
+        let mut st = g.0.lock().unwrap();
+        st.win_gen += 1;
+        st.opening = false;
+        st.opening_since = None;
+        st.handle.take()
+    };
+    if let Some(h) = handle {
+        let _ = h.update(cx, |_, window, _| {
+            window.remove_window();
+        });
+    }
+}
+
+/// Quit the app: tear down windows first, then exit (Option 1 of the
+/// "quit" semantics: GUI only, or disconnect the tunnel as well).
+pub fn quit_app(cx: &mut App, disconnect: bool) {
+    if disconnect {
+        let g = cx.global::<WindowGlobal>();
+        let cmd_tx = g.0.lock().unwrap().cmd_tx.clone();
+        let _ = cmd_tx.send(DaemonCmd::Disconnect);
+    }
+    remove_all_windows(cx);
+    cx.quit();
+}
+
 pub fn set_tray_placement(cx: &App, x: i32, y: i32) {
     let placement = placement_for_point(cx, x, y);
     if let Some(g) = cx.try_global::<WindowGlobal>() {
@@ -274,11 +364,24 @@ pub fn show_main_window(cx: &mut App) {
         (st.handle, st.opening)
     };
     if let Some(h) = handle {
-        let _ = h.update(cx, |_, window, _| {
-            window.activate_window();
-        });
-        cx.activate(true);
-    } else if !opening {
+        let ok = h
+            .update(cx, |_, window, _| {
+                window.activate_window();
+            })
+            .is_ok();
+        if ok {
+            cx.activate(true);
+            return;
+        }
+        // Stale handle (the compositor closed the surface underneath
+        // us): drop our references and reopen below.
+        debug_log("stale window handle on show; recreating".into());
+        let g = cx.global::<WindowGlobal>();
+        let mut st = g.0.lock().unwrap();
+        st.handle = None;
+        st.view = None;
+    }
+    if !opening {
         open_main_window(cx);
     }
 }
@@ -306,13 +409,24 @@ pub fn hide_main_window(cx: &mut App) {
                     feature_indicators: this.feature_indicators.clone(),
                 })
             {
-                state_arc.lock().unwrap().cache = Some(cached);
+                let mut st = state_arc.lock().unwrap();
+                st.tunnel_state = cached.tunnel_state.clone();
+                st.tray_frame = tray_frame_target(&st.tunnel_state);
+                st.cache = Some(cached);
             }
-            let _ = h.update(cx, |_, window, _| {
-                window.remove_window();
-            });
+            let ok = h
+                .update(cx, |_, window, _| {
+                    window.remove_window();
+                })
+                .is_ok();
+            if !ok {
+                debug_log("stale window handle on hide".into());
+            }
             let g = cx.global::<WindowGlobal>();
             let mut st = g.0.lock().unwrap();
+            st.win_gen += 1;
+            st.opening = false;
+            st.opening_since = None;
             st.handle = None;
             st.view = None;
         } else {
@@ -324,13 +438,15 @@ pub fn hide_main_window(cx: &mut App) {
 }
 
 fn open_main_window(cx: &mut App) {
-    let (state_arc, layer, cmd_tx, tray_tx, gui, start_minimized, placement, tray_point) = {
+    let (state_arc, layer, cmd_tx, tray_tx, gui, start_minimized, placement, tray_point, open_gen) = {
         let g = cx.global::<WindowGlobal>();
         let mut st = g.0.lock().unwrap();
         if st.opening || st.handle.is_some() {
             return;
         }
         st.opening = true;
+        st.opening_since = Some(std::time::Instant::now());
+        let open_gen = st.win_gen;
         // Reload GUI settings from disk: the app saves every change
         // there, and our in-memory clone would otherwise go stale
         // across window recreations (losing e.g. lastKnownLocation).
@@ -346,6 +462,7 @@ fn open_main_window(cx: &mut App) {
             start_minimized,
             st.placement,
             st.tray_point,
+            open_gen,
         )
     };
 
@@ -413,6 +530,7 @@ fn open_main_window(cx: &mut App) {
             st.cache.clone()
         };
         if let Some(c) = cache {
+            let cache_ts = c.tunnel_state.clone();
             let _ = view.update(cx, |this, _| {
                 this.tunnel_state = c.tunnel_state;
                 this.settings = c.settings;
@@ -423,6 +541,10 @@ fn open_main_window(cx: &mut App) {
                 this.tray_frame = this.tray_target_frame();
                 this.window_visible = true;
             });
+            let mut st = state_for_builder.lock().unwrap();
+            st.tunnel_state = cache_ts;
+            st.tray_has_state = true;
+            st.tray_frame = tray_frame_target(&st.tunnel_state);
         }
         if !layer {
             // Close-to-tray (normal windows): closing minimizes instead of
@@ -458,12 +580,27 @@ fn open_main_window(cx: &mut App) {
         match opening.await {
             Ok(h) => {
                 let handle: AnyWindowHandle = h.into();
-                let (cmd_tx, layer) = {
+                let (cmd_tx, layer, superseded) = {
                     let mut st = state_for_result.lock().unwrap();
-                    st.opening = false;
-                    st.handle = Some(handle);
-                    (st.cmd_tx.clone(), st.layer_shell)
+                    // A hide/remove while this open was in flight
+                    // supersedes it: take the window down instead of
+                    // clobbering the (already-cleared) handle.
+                    let superseded = st.win_gen != open_gen;
+                    if superseded {
+                        debug_log("open superseded mid-flight; removing stale window".into());
+                    } else {
+                        st.opening = false;
+                        st.opening_since = None;
+                        st.handle = Some(handle);
+                    }
+                    (st.cmd_tx.clone(), st.layer_shell, superseded)
                 };
+                if superseded {
+                    let _ = handle.update(cx, |_, window, _| {
+                        window.remove_window();
+                    });
+                    return;
+                }
                 let _ = cmd_tx.send(DaemonCmd::RefreshSnapshot);
                 if layer {
                     cx.update(|app| {
@@ -497,6 +634,29 @@ fn open_main_window(cx: &mut App) {
 }
 
 fn main() {
+    // Panic diagnostics: the app usually runs detached (desktop file /
+    // tray), so a panic backtrace would otherwise vanish. Mirror it into
+    // the same runtime log the placement diagnostics use.
+    {
+        let default_hook = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            let payload = info.payload();
+            let msg = payload
+                .downcast_ref::<&str>()
+                .map(|s| s.to_string())
+                .or_else(|| payload.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "panic".to_string());
+            let loc = info
+                .location()
+                .map(|l| format!("{}:{}", l.file(), l.line()))
+                .unwrap_or_default();
+            let bt = std::backtrace::Backtrace::force_capture();
+            debug_log(format!("PANIC: {msg} at {loc}
+{bt}"));
+            default_hook(info);
+        }));
+    }
+
     let args: Vec<String> = std::env::args().collect();
     let start_minimized_arg = args.iter().any(|a| a == "--minimized" || a == "-m");
 
@@ -536,6 +696,11 @@ fn main() {
                 view: None,
                 layer_shell: on_wayland,
                 opening: false,
+                opening_since: None,
+                tunnel_state: None,
+                tray_frame: 0,
+                tray_has_state: false,
+                win_gen: 0,
                 cmd_tx: cmd_tx.clone(),
                 tray_tx: Some(tray_state_tx.clone()),
                 gui: gui.clone(),
@@ -555,6 +720,25 @@ fn main() {
                 let state_ev = state_arc.clone();
                 cx.spawn(async move |_cx| {
                     while let Some(ev) = event_rx.recv().await {
+                        // Mirror the tunnel state even without a live
+                        // window so the tray icon is correct from the
+                        // very first daemon event (no red lock at
+                        // startup, no replay animation on open).
+                        let mut windowless = false;
+                        if let UiEvent::Daemon(DaemonEvent::TunnelState(ts)) = &ev
+                        {
+                            let mut st = state_ev.lock().unwrap();
+                            st.tunnel_state = Some(ts.clone());
+                            if !st.tray_has_state {
+                                // First state ever: snap, don't animate.
+                                st.tray_has_state = true;
+                                st.tray_frame = tray_frame_target(&st.tunnel_state);
+                            }
+                            if st.view.is_none() {
+                                windowless = true;
+                                tray_push_stateless(&st);
+                            }
+                        }
                         if let Some(weak) = current_view(&state_ev) {
                             if weak
                                 .update(_cx, |this, cx| this.apply_ui_event(ev, cx))
@@ -562,9 +746,10 @@ fn main() {
                             {
                                 clear_dead_view(&state_ev, &weak);
                             }
+                        } else if !windowless {
+                            // No live view: a fresh window re-syncs via
+                            // RefreshSnapshot on creation.
                         }
-                        // No live view: events are dropped; a fresh window
-                        // re-syncs via RefreshSnapshot on creation.
                     }
                 })
                 .detach();
@@ -608,11 +793,10 @@ fn main() {
                                     let _ = cmd_tx.send(DaemonCmd::Reconnect);
                                 }
                                 TrayAction::QuitGui => {
-                                    _cx.update(|app| app.quit());
+                                    _cx.update(|app| quit_app(app, false));
                                 }
                                 TrayAction::Quit => {
-                                    let _ = cmd_tx.send(DaemonCmd::Disconnect);
-                                    _cx.update(|app| app.quit());
+                                    _cx.update(|app| quit_app(app, true));
                                 }
                             }
                         }
@@ -644,15 +828,17 @@ fn main() {
                 .detach();
             }
 
-            // Pulse / tray-animation ticker (tray lock frames while connecting)
+            // Pulse / tray-animation ticker (tray lock frames while
+            // connecting). With no window, the state mirror drives the
+            // frame instead of the view.
             {
                 let state_tick = state_arc.clone();
                 cx.spawn(async move |_cx| loop {
                     _cx.background_executor()
                         .timer(Duration::from_millis(120))
                         .await;
-                    if let Some(weak) = current_view(&state_tick)
-                        && weak
+                    if let Some(weak) = current_view(&state_tick) {
+                        if weak
                             .update(_cx, |this, _cx| {
                                 let connecting = this.tunnel_state.as_ref().is_some_and(|s| {
                                     matches!(
@@ -666,8 +852,32 @@ fn main() {
                                 }
                             })
                             .is_err()
-                    {
-                        clear_dead_view(&state_tick, &weak);
+                        {
+                            clear_dead_view(&state_tick, &weak);
+                        }
+                    } else {
+                        // Windowless: walk the mirror frame toward its
+                        // target and watch for a stuck `opening` flag.
+                        let mut st = state_tick.lock().unwrap();
+                        let target = tray_frame_target(&st.tunnel_state);
+                        if st.tray_has_state && st.tray_frame != target {
+                            if st.tray_frame < target {
+                                st.tray_frame += 1;
+                            } else {
+                                st.tray_frame -= 1;
+                            }
+                            tray_push_stateless(&st);
+                        }
+                        if st.opening
+                            && st.handle.is_none()
+                            && st
+                                .opening_since
+                                .is_some_and(|t| t.elapsed() > Duration::from_secs(5))
+                        {
+                            debug_log("stuck window-open flag cleared by watchdog".into());
+                            st.opening = false;
+                            st.opening_since = None;
+                        }
                     }
                     // Map pulse animation now runs via
                     // Window::request_animation_frame in render.
