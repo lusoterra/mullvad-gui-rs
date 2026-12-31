@@ -94,7 +94,15 @@ pub fn button(
     } else {
         el = el.opacity(0.45);
     }
-    el.child(label.to_string()).into_any_element()
+    el.child(
+        div()
+            .flex_1()
+            .min_w(px(0.))
+            .text_center()
+            .truncate()
+            .child(label.to_string()),
+    )
+    .into_any_element()
 }
 
 /// Compact variant of `button` (38px), used in the connection panel.
@@ -134,7 +142,15 @@ pub fn button_sm(
     } else {
         el = el.opacity(0.45);
     }
-    el.child(label.to_string()).into_any_element()
+    el.child(
+        div()
+            .flex_1()
+            .min_w(px(0.))
+            .text_center()
+            .truncate()
+            .child(label.to_string()),
+    )
+    .into_any_element()
 }
 
 pub fn switch(
@@ -276,8 +292,11 @@ pub fn nav_card_row(
         .cursor_pointer()
         .child(
             div()
+                .flex_1()
+                .min_w(px(0.))
                 .text_size(px(15.))
                 .text_color(rgb(WHITE))
+                .truncate()
                 .child(title.to_string()),
         )
         .child(
@@ -389,6 +408,7 @@ pub fn pill(
         .border_color(a(WHITE, 0.35))
         .bg(a(WHITE, 0.05))
         .text_size(px(11.))
+        .max_w(px(220.))
         .text_color(rgb(WHITE));
     if let Some(h) = on_click {
         el = el
@@ -399,7 +419,15 @@ pub fn pill(
                 cx.listener(move |this, _, w, cx| h(this, w, cx)),
             );
     }
-    el.child(label.to_string()).into_any_element()
+    el.child(
+        div()
+            .flex_1()
+            .min_w(px(0.))
+            .text_center()
+            .truncate()
+            .child(label.to_string()),
+    )
+    .into_any_element()
 }
 
 pub fn info_banner(text: &str, kind: &str) -> Div {
@@ -463,10 +491,12 @@ pub fn screen_header(
         .child(
             div()
                 .flex_1()
+                .min_w(px(0.))
                 .text_center()
                 .text_size(px(17.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(rgb(WHITE))
+                .truncate()
                 .child(title.to_string()),
         );
     if let Some(target) = back_target {
