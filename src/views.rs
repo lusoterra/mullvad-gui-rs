@@ -5,7 +5,7 @@ use std::collections::HashSet;
 
 use gpui::{
     AnyElement, ClipboardItem, Context, Div, FontWeight, Hsla, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, Pixels, StatefulInteractiveElement, Styled, StyledImage, div, img,
+    MouseButton, ParentElement, Pixels, StatefulInteractiveElement, Styled, div, img,
     px, rgb, prelude::FluentBuilder,
 };
 use mullvad_types::constraints::Constraint;
@@ -17,7 +17,7 @@ use mullvad_types::states::TunnelState;
 use crate::app::{MullvadApp, Screen};
 use crate::components::*;
 use crate::daemon::DaemonCmd;
-use crate::map::{CityMarker, MarkerKind, marker_overlay};
+use crate::map::{CityMarker, MarkerKind};
 use crate::theme::*;
 
 pub fn fmt_date(ts: &chrono::DateTime<chrono::Utc>) -> String {
@@ -735,20 +735,9 @@ impl MullvadApp {
         let bounds = self.map_bounds.unwrap_or_else(|| {
             gpui::Bounds::new(gpui::point(px(0.), px(0.)), gpui::size(px(320.), px(300.)))
         });
-        let view_s = crate::map::view_scale(bounds, zoom);
-        let img_w = view_s * 360.0;
-        let img_h = view_s * 180.0;
-        // Image layer is positioned relative to the map container, with
-        // the camera center at 30% of the visible height (above the panel).
-        let img_left = bounds.size.width / 2.0
-            - (((center_lon + 180.0) / 360.0) as f32) * img_w;
-        let img_top = bounds.size.height * crate::map::CENTER_Y_FRAC
-            - (((90.0 - center_lat) / 180.0) as f32) * img_h;
         let weak = cx.entity().downgrade();
-        let use_globe = self.gui.use_3d_globe;
-        let map_area = if use_globe {
-            // 3D globe: cached CPU-rasterized frame + projected overlay
-            // (markers/hop arcs). Half resolution while the camera moves,
+        // 3D globe: cached CPU-rasterized frame + projected overlay
+            // (markers/hop arcs). Lower resolution while the camera moves,
             // full resolution (up to 2x) once settled.
             let camera = crate::globe::GlobeCamera {
                 center_lat,
@@ -778,7 +767,7 @@ impl MullvadApp {
                     kind: MarkerKind::City,
                 });
             }
-            div()
+            let map_area = div()
                 .id(sid("world-map"))
                 .relative()
                 .flex_1()
@@ -819,71 +808,7 @@ impl MullvadApp {
                     camera,
                     crate::map::CENTER_Y_FRAC,
                     Some(weak),
-                )))
-        } else {
-            div()
-                .id(sid("world-map"))
-                .relative()
-                .flex_1()
-                .overflow_hidden()
-                .bg(rgb(SPACE))
-                .when(self.hover_city.is_some(), |d| d.cursor_pointer())
-                .on_scroll(cx.listener(|this, ev, _, cx| {
-                    this.on_map_wheel(ev, cx);
-                }))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, ev, _, cx| {
-                        this.on_map_drag_start(ev, cx);
-                    }),
-                )
-                .on_mouse_move(cx.listener(|this, ev, window, cx| {
-                    this.on_map_mouse_move(ev, window, cx);
-                }))
-                .on_mouse_up(
-                    MouseButton::Left,
-                    cx.listener(|this, ev, _, cx| {
-                        this.on_map_mouse_up(ev, cx);
-                    }),
-                )
-                .on_mouse_up_out(
-                    MouseButton::Left,
-                    cx.listener(|this, _, _, _cx| {
-                        this.map_drag = None;
-                    }),
-                )
-                .children(
-                    [-1.0f32, 0.0, 1.0]
-                        .iter()
-                        .map(|k| {
-                            div()
-                                .absolute()
-                                .left(img_left + img_w * *k)
-                                .top(img_top)
-                                .w(img_w)
-                                .h(img_h)
-                                .child(
-                                    img("images/world.png")
-                                        .w_full()
-                                        .h_full()
-                                        .object_fit(gpui::ObjectFit::Fill),
-                                )
-                                .into_any_element()
-                        })
-                        .collect::<Vec<_>>(),
-                )
-                .child(div().absolute().inset_0().child(marker_overlay(
-                    markers,
-                    pulse,
-                    self.hover_city,
-                    center_lat,
-                    center_lon,
-                    zoom,
-                    crate::map::CENTER_Y_FRAC,
-                    Some(weak),
-                )))
-        };
-
+                )));
         // ----- Connection panel (translucent card over the map) -----
         let (status_text, status_color) = match &ts {
             Some(TunnelState::Connected { .. }) => ("CONNECTED", GREEN),

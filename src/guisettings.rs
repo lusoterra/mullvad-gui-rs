@@ -38,11 +38,6 @@ pub struct GuiSettings {
     pub completed_settings_migrations: Vec<String>,
     #[serde(rename = "animateMap")]
     pub animate_map: bool,
-    /// 3D globe map (default). When false, the classic flat 2D map is used
-    /// (fallback for slow machines). Own setting; the Electron app has no
-    /// equivalent, so it stays unknown-field-compatible both ways.
-    #[serde(rename = "use3dGlobe")]
-    pub use_3d_globe: bool,
     /// Last GeoIP location reported while disconnected (the user's real
     /// location), persisted so the hop arc and the disconnected marker
     /// work even when the app launches already connected. Mirrors
@@ -71,7 +66,6 @@ impl Default for GuiSettings {
             settings_migration_notification_dismissed_for_version: String::new(),
             completed_settings_migrations: Vec::new(),
             animate_map: true,
-            use_3d_globe: true,
             last_known_location: None,
             extra: BTreeMap::new(),
         }
@@ -93,7 +87,7 @@ mod tests {
         // Older files without the field default to None / globe on.
         let old: GuiSettings = serde_json::from_str(r#"{"animateMap":true}"#).unwrap();
         assert_eq!(old.last_known_location, None);
-        assert!(old.use_3d_globe);
+
     }
 }
 

@@ -795,10 +795,6 @@ impl MullvadApp {
 
     // ---------- 3D globe ----------
 
-    pub fn use_globe(&self) -> bool {
-        self.gui.use_3d_globe
-    }
-
     /// Rasterized globe frame for the given device-pixel size, from cache
     /// when the (quantized) camera and size haven't changed.
     pub fn globe_frame(
@@ -969,7 +965,7 @@ impl MullvadApp {
         if dy == 0.0 {
             return;
         }
-        if self.use_globe() {
+
             // Wheel up (dy > 0) zooms in: shrink the camera distance.
             let factor = (1.0 + dy as f64 * 0.08).clamp(0.5, 2.0);
             let (clat, clon, cz) = (self.goal_lat, self.goal_lon, self.goal_zoom);
@@ -1001,34 +997,7 @@ impl MullvadApp {
             }
             self.goal_zoom = new_zoom;
             cx.notify();
-            return;
         }
-        // GPUI scroll delta: positive = scroll up (both X11 and Wayland
-        // backends), so wheel-up (dy > 0) zooms in.
-        let factor = (1.0 + dy as f64 * 0.08).clamp(0.5, 2.0);
-        let (clat, clon, cz) = (self.goal_lat, self.goal_lon, self.goal_zoom);
-        let new_zoom = (cz * factor).clamp(1.0, 14.0);
-        // Zoom toward the cursor when we know the map bounds.
-        if let Some(b) = self.map_bounds {
-            let scale_x_old = crate::map::view_scale(b, cz);
-            let scale_y_old = scale_x_old;
-            let cx0 = b.left() + b.size.width / 2.0;
-            let cy0 = b.top() + b.size.height / 2.0;
-            let dlon = f32::from(ev.position.x - cx0) / f32::from(scale_x_old);
-            let dlat = -f32::from(ev.position.y - cy0) / f32::from(scale_y_old);
-            let scale_x_new = crate::map::view_scale(b, new_zoom);
-            let scale_y_new = scale_x_new;
-            let nlon = clon as f32 + dlon - f32::from(ev.position.x - cx0) / f32::from(scale_x_new);
-            let nlat = clat as f32 + dlat + f32::from(ev.position.y - cy0) / f32::from(scale_y_new);
-            self.goal_lon = ((nlon as f64 + 540.0) % 360.0) - 180.0;
-            self.goal_lat = (nlat as f64).clamp(-80.0, 80.0);
-        } else {
-            self.goal_lat = clat;
-            self.goal_lon = clon;
-        }
-        self.goal_zoom = new_zoom;
-        cx.notify();
-    }
 
     pub fn on_map_drag_start(&mut self, ev: &MouseDownEvent, cx: &mut Context<Self>) {
         self.touch_map();
@@ -1043,9 +1012,7 @@ impl MullvadApp {
         self.map_anim = None;
         let (lat, lon, _) = self.effective_camera();
         self.map_drag = Some((ev.position, lat, lon));
-        if self.use_globe() {
-            self.globe_last = Some(ev.position);
-        }
+        self.globe_last = Some(ev.position);
         cx.notify();
     }
 
@@ -1092,51 +1059,35 @@ impl MullvadApp {
     }
 
     pub fn on_map_drag_move(&mut self, ev: &MouseMoveEvent, cx: &mut Context<Self>) {
-        let Some((start, start_lat, start_lon)) = self.map_drag else {
+        if self.map_drag.is_none() {
             return;
-        };
-        if self.use_globe() {
-            // Yaw/pitch pan by pixel delta (north stays up, works even
-            // when the cursor leaves the disc mid-drag).
-            let last = self.globe_last;
-            self.globe_last = Some(ev.position);
-            if let (Some(last), Some(b)) = (last, self.map_bounds) {
-                let dx = f32::from(ev.position.x - last.x);
-                let dy = f32::from(ev.position.y - last.y);
-                if dx != 0.0 || dy != 0.0 {
-                    let center = crate::globe::lat_lon_to_vec3(
-                        self.map_center_lat,
-                        self.map_center_lon,
-                    );
-                    let focal = crate::globe::focal_px(b.size.height);
-                    let rotated = crate::globe::pan_center(
-                        center,
-                        dx,
-                        dy,
-                        focal,
-                        crate::globe::dist_for_zoom(self.map_zoom),
-                    );
-                    let (lat, lon) = crate::globe::vec3_to_lat_lon(rotated);
-                    self.map_center_lat = lat.clamp(-85.0, 85.0);
-                    self.map_center_lon = lon;
-                    self.sync_goal();
-                }
+        }
+        // Yaw/pitch pan by pixel delta (north stays up, works even
+        // when the cursor leaves the disc mid-drag).
+        let last = self.globe_last;
+        self.globe_last = Some(ev.position);
+        if let (Some(last), Some(b)) = (last, self.map_bounds) {
+            let dx = f32::from(ev.position.x - last.x);
+            let dy = f32::from(ev.position.y - last.y);
+            if dx != 0.0 || dy != 0.0 {
+                let center = crate::globe::lat_lon_to_vec3(
+                    self.map_center_lat,
+                    self.map_center_lon,
+                );
+                let focal = crate::globe::focal_px(b.size.height);
+                let rotated = crate::globe::pan_center(
+                    center,
+                    dx,
+                    dy,
+                    focal,
+                    crate::globe::dist_for_zoom(self.map_zoom),
+                );
+                let (lat, lon) = crate::globe::vec3_to_lat_lon(rotated);
+                self.map_center_lat = lat.clamp(-85.0, 85.0);
+                self.map_center_lon = lon;
+                self.sync_goal();
             }
-            cx.notify();
-            return;
         }
-        let Some(b) = self.map_bounds else { return };
-        let scale_x = crate::map::view_scale(b, self.map_zoom);
-        let scale_y = scale_x;
-        if scale_x == px(0.) || scale_y == px(0.) {
-            return;
-        }
-        self.map_center_lon =
-            ((start_lon - f32::from((ev.position.x - start.x) / scale_x) as f64 + 540.0) % 360.0)
-                - 180.0;
-        self.map_center_lat =
-            (start_lat + f32::from((ev.position.y - start.y) / scale_y) as f64).clamp(-80.0, 80.0);
-        self.sync_goal();
         cx.notify();
     }
 
@@ -1157,8 +1108,8 @@ impl MullvadApp {
         cx.notify();
     }
 
-    /// Nearest city to a screen point within the (generous) hit radius,
-    /// in both globe and 2D projection. Returns (lat, lon, constraint).
+    /// Nearest city to a screen point within the (generous) hit radius.
+    /// Returns (lat, lon, constraint).
     pub fn nearest_city(
         &self,
         pos: Point<Pixels>,
@@ -1166,36 +1117,22 @@ impl MullvadApp {
         let bounds = self.map_bounds?;
         let list = self.relay_list.as_ref()?;
         let (clat, clon, zoom) = self.effective_camera();
-        let globe_cam = if self.use_globe() {
-            Some(crate::globe::GlobeCamera {
-                center_lat: clat,
-                center_lon: clon,
-                dist: crate::globe::dist_for_zoom(zoom),
-            })
-        } else {
-            None
+        let globe_cam = crate::globe::GlobeCamera {
+            center_lat: clat,
+            center_lon: clon,
+            dist: crate::globe::dist_for_zoom(zoom),
         };
         let mut best: Option<(f32, f64, f64, LocationConstraint)> = None;
         for country in &list.countries {
             for city in &country.cities {
-                let p_opt = match &globe_cam {
-                    Some(cam) => cam.project_lat_lon(
-                        city.latitude,
-                        city.longitude,
-                        bounds,
-                        crate::map::CENTER_Y_FRAC,
-                    ),
-                    None => Some(crate::map::project(
-                        city.latitude,
-                        city.longitude,
-                        bounds,
-                        clat,
-                        clon,
-                        zoom,
-                        crate::map::CENTER_Y_FRAC,
-                    )),
+                let Some(p) = globe_cam.project_lat_lon(
+                    city.latitude,
+                    city.longitude,
+                    bounds,
+                    crate::map::CENTER_Y_FRAC,
+                ) else {
+                    continue;
                 };
-                let Some(p) = p_opt else { continue };
                 let dx = f32::from(p.x - pos.x);
                 let dy = f32::from(p.y - pos.y);
                 let dist = (dx * dx + dy * dy).sqrt();

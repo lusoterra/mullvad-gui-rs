@@ -1,61 +1,18 @@
-//! World-map marker overlay.
-//!
-//! The landmass itself is rasterized at build time from Mullvad's own geo
-//! assets (`dist-assets/geo/*.gl`) by `build.rs` into the
-//! `images/world.png` GPUI asset (960x504, aspect matching the 320x168 map
-//! box). This module draws the relay-city markers from the daemon's relay
-//! list on top, at their true coordinates, using the same equirectangular
-//! projection the rasterizer uses - so dots land exactly on their cities.
+//! Shared map helpers: city markers (drawn on the 3D globe overlay),
+//! coastlines/country borders, the panel-bounds capture canvas and the
+//! connecting spinner.
 
 use gpui::{
-    Bounds, Canvas, PathBuilder, Pixels, Point, Styled, WeakEntity, canvas, point, px, rgb,
+    Canvas, PathBuilder, Pixels, Point, Styled, WeakEntity, canvas, point, px, rgb,
 };
 
 use crate::app::MullvadApp;
 
 use crate::theme;
 
-fn wrap_lon_diff(d: f64) -> f64 {
-    let mut d = d % 360.0;
-    if d > 180.0 {
-        d -= 360.0;
-    } else if d < -180.0 {
-        d += 360.0;
-    }
-    d
-}
-
-/// Project a geographic coordinate through the camera (center + zoom).
-/// Zoom 1.0 shows the whole world width across the bounds.
+/// Vertical fraction of the map area where the globe/sphere projection
+/// center sits (below the header, above the connection panel).
 pub const CENTER_Y_FRAC: f32 = 0.30;
-
-/// Uniform pixels-per-degree scale for the 2D map: the smaller of the
-/// width/360 and height/180 scales, so the landmass texture keeps its
-/// true aspect at every zoom (markers and image always agree).
-pub fn view_scale(bounds: Bounds<Pixels>, zoom: f64) -> Pixels {
-    let sx = f32::from(bounds.size.width) / 360.0;
-    let sy = f32::from(bounds.size.height) / 180.0;
-    px(sx.min(sy) * zoom as f32)
-}
-
-pub fn project(
-    lat: f64,
-    lon: f64,
-    bounds: Bounds<Pixels>,
-    center_lat: f64,
-    center_lon: f64,
-    zoom: f64,
-    center_y_frac: f32,
-) -> Point<Pixels> {
-    let scale_x = view_scale(bounds, zoom);
-    let scale_y = scale_x;
-    let cx = bounds.left() + bounds.size.width / 2.0;
-    let cy = bounds.top() + bounds.size.height * center_y_frac;
-    point(
-        cx + (wrap_lon_diff(lon - center_lon) as f32) * scale_x,
-        cy - ((lat - center_lat) as f32) * scale_y,
-    )
-}
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum MarkerKind {
@@ -293,109 +250,6 @@ pub(crate) fn paint_polyline(
     }
 }
 
-pub fn marker_overlay(
-    markers: Vec<CityMarker>,
-    pulse: f32,
-    hover: Option<(f64, f64)>,
-    center_lat: f64,
-    center_lon: f64,
-    zoom: f64,
-    center_y_frac: f32,
-    bounds_out: Option<WeakEntity<MullvadApp>>,
-) -> Canvas<(Vec<CityMarker>, f32, Option<(f64, f64)>, f64, f64, f64, f32)> {
-    canvas(
-        move |bounds, _window, cx| {
-            if let Some(weak) = &bounds_out {
-                let _ = weak.update(cx, |this, _| {
-                    this.map_bounds = Some(bounds);
-                });
-            }
-            (
-                markers.clone(),
-                pulse,
-                hover,
-                center_lat,
-                center_lon,
-                zoom,
-                center_y_frac,
-            )
-        },
-        move |bounds,
-              (markers, pulse, hover, center_lat, center_lon, zoom, center_y_frac): (
-            Vec<CityMarker>,
-            f32,
-            Option<(f64, f64)>,
-            f64,
-            f64,
-            f64,
-            f32,
-        ),
-              window,
-              _cx| {
-            // Country borders, then vector coastlines (always crisp).
-            for strip in country_borders() {
-                let mut run: Vec<Point<Pixels>> = Vec::new();
-                for p in strip {
-                    let (la, lo) = crate::globe::vec3_to_lat_lon(*p);
-                    let sp = project(la, lo, bounds, center_lat, center_lon, zoom, center_y_frac);
-                    if sp.x < bounds.left() - px(40.)
-                        || sp.x > bounds.right() + px(40.)
-                        || sp.y < bounds.top() - px(40.)
-                        || sp.y > bounds.bottom() + px(40.)
-                    {
-                        paint_polyline(window, &run, px(1.1), 0x0A1B2A, 0.8);
-                        run.clear();
-                    } else {
-                        run.push(sp);
-                    }
-                }
-                paint_polyline(window, &run, px(1.1), 0x0A1B2A, 0.8);
-            }
-            for strip in coastlines() {
-                let mut run: Vec<Point<Pixels>> = Vec::new();
-                for p in strip {
-                    let (la, lo) = crate::globe::vec3_to_lat_lon(*p);
-                    let sp = project(la, lo, bounds, center_lat, center_lon, zoom, center_y_frac);
-                    if sp.x < bounds.left() - px(40.)
-                        || sp.x > bounds.right() + px(40.)
-                        || sp.y < bounds.top() - px(40.)
-                        || sp.y > bounds.bottom() + px(40.)
-                    {
-                        paint_polyline(window, &run, px(1.6), 0x081726, 0.95);
-                        run.clear();
-                    } else {
-                        run.push(sp);
-                    }
-                }
-                paint_polyline(window, &run, px(1.6), 0x081726, 0.95);
-            }
-            for marker in &markers {
-                let center = project(
-                    marker.lat,
-                    marker.lon,
-                    bounds,
-                    center_lat,
-                    center_lon,
-                    zoom,
-                    center_y_frac,
-                );
-                // Cull markers well outside the visible area.
-                if center.x < bounds.left() - px(40.)
-                    || center.x > bounds.right() + px(40.)
-                    || center.y < bounds.top() - px(40.)
-                    || center.y > bounds.bottom() + px(40.)
-                {
-                    continue;
-                }
-                let hovered = hover.is_some_and(|(la, lo)| la == marker.lat && lo == marker.lon);
-                paint_marker(window, center, marker.kind, pulse, hovered);
-            }
-        },
-    )
-    .w_full()
-    .h_full()
-}
-
 /// Invisible full-size canvas whose only job is reporting its bounds
 /// (used to know where the connection panel sits, for hover/click
 /// routing on the map underneath it).
@@ -450,7 +304,6 @@ pub fn spinner_overlay(phase: f32, diameter: Pixels) -> Canvas<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{Bounds, Pixels, point, px, size};
 
     #[test]
     fn country_borders_parse() {
@@ -480,21 +333,4 @@ mod tests {
         }
     }
 
-    #[test]
-    fn project_known_cities() {
-        let bounds = Bounds::new(point(px(0.), px(0.)), size(px(360.), px(180.)));
-        // Gothenburg (57.7, 12.0): x = (192/360)*360 = 192, y = (32.3/180)*180 = 32.3
-        let p = project(57.7089, 11.9746, bounds, 0.0, 0.0, 1.0, 0.5);
-        assert!((f32::from(p.x) - 192.0).abs() < 0.5);
-        assert!((f32::from(p.y) - 32.3).abs() < 0.5);
-        // Sydney (-33.9, 151.2)
-        let p = project(-33.8688, 151.2093, bounds, 0.0, 0.0, 1.0, 0.5);
-        assert!((f32::from(p.x) - 331.2).abs() < 0.5);
-        assert!((f32::from(p.y) - 123.9).abs() < 0.5);
-        // Zoomed in 4x on Gothenburg, Gothenburg is at the center.
-        let p = project(57.7089, 11.9746, bounds, 57.7089, 11.9746, 4.0, 0.5);
-        assert!((f32::from(p.x) - 180.0).abs() < 0.5);
-        assert!((f32::from(p.y) - 90.0).abs() < 0.5);
-        let _ = Pixels::default();
-    }
 }
