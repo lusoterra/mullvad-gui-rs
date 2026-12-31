@@ -6,8 +6,8 @@ use std::net::{IpAddr, SocketAddr};
 use std::str::FromStr;
 
 use gpui::{
-    AnyElement, Context, Div, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Styled, div, img, px, rgb,
+    AnyElement, Context, Div, Hsla, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, Styled, div, img, linear_color_stop, linear_gradient, px, rgb,
 };
 use mullvad_types::access_method::{AccessMethod, AccessMethodSetting};
 use mullvad_types::constraints::Constraint;
@@ -1381,9 +1381,12 @@ impl MullvadApp {
         let mut children: Vec<AnyElement> = Vec::new();
         children.extend(self.with_banner(Vec::new()));
         children.push(
-            body_text(
-                "Apps launched from here bypass the VPN tunnel. Mullvad keeps running excluded \
-             processes excluded for as long as they are alive.",
+            info_banner(
+                "Tip: launching apps from here works, but starting them with the \
+                 `mullvad-exclude` binary is more reliable, for example \
+                 `mullvad-exclude firefox` from a terminal. Apps launched that way keep \
+                 bypassing the VPN for as long as they are running.",
+                "info",
             )
             .into_any_element(),
         );
@@ -1438,6 +1441,7 @@ impl MullvadApp {
             let app_exec = app.exec.clone();
             let mut row = div()
                 .w_full()
+                .relative()
                 .flex()
                 .flex_row()
                 .items_center()
@@ -1459,21 +1463,44 @@ impl MullvadApp {
             row = row.child(
                 div()
                     .flex_1()
+                    .min_w(px(0.))
                     .flex()
                     .flex_col()
                     .child(
                         div()
                             .text_size(px(15.))
                             .text_color(rgb(WHITE))
+                            .truncate()
                             .child(app_name.clone()),
                     )
-                    .child(small_text(if problematic {
-                        "Warning: may launch in an existing process"
-                    } else {
-                        "Launch without VPN"
-                    })),
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(text_secondary())
+                            .truncate()
+                            .child(if problematic {
+                                "Warning: may launch in an existing process"
+                            } else {
+                                "Launch without VPN"
+                            }),
+                    ),
             );
-            // Launch button
+            // Gradient fade so long names dissolve under the Launch button
+            // (which sits on top of the text, like in the official client).
+            row = row.child(
+                div()
+                    .absolute()
+                    .right_0()
+                    .top_0()
+                    .bottom_0()
+                    .w(px(120.))
+                    .bg(linear_gradient(
+                        90.,
+                        linear_color_stop(Hsla::from(rgb(DARK_BLUE)).alpha(0.), 0.),
+                        linear_color_stop(Hsla::from(rgb(DARK_BLUE)).alpha(1.), 1.),
+                    )),
+            );
+            // Launch button (absolute, on top of the fading text)
             let launch_app = crate::linux::DesktopApp {
                 id: app.id.clone(),
                 name: app.name.clone(),
@@ -1485,34 +1512,45 @@ impl MullvadApp {
             row = row.child(
                 div()
                     .id(format!("split-launch-{}", app.id))
-                    .px(px(10.))
-                    .py(px(6.))
-                    .rounded(px(4.))
-                    .bg(rgb(GREEN_80))
-                    .text_size(px(13.))
-                    .text_color(rgb(WHITE))
-                    .cursor_pointer()
-                    .child("Launch")
-                    .on_mouse_up(
-                        MouseButton::Left,
-                        cx.listener(move |_this, _, _, cx| {
-                            let app = launch_app.clone();
-                            cx.spawn(async move |this, cx| {
-                                let result = cx
-                                    .background_executor()
-                                    .spawn(async move { crate::linux::launch_excluded(&app) })
-                                    .await;
-                                let _ = this.update(cx, |this, cx| {
-                                    match result {
-                                        Ok(()) => {}
-                                        Err(e) => this.set_banner(e, "error"),
-                                    }
-                                    this.send(DaemonCmd::GetSplitTunnelProcesses);
-                                    cx.notify();
-                                });
-                            })
-                            .detach();
-                        }),
+                    .absolute()
+                    .right(px(8.))
+                    .top_0()
+                    .bottom_0()
+                    .flex()
+                    .items_center()
+                    .child(
+                        div()
+                            .px(px(10.))
+                            .py(px(6.))
+                            .rounded(px(4.))
+                            .bg(rgb(GREEN_80))
+                            .text_size(px(13.))
+                            .text_color(rgb(WHITE))
+                            .cursor_pointer()
+                            .child("Launch")
+                            .on_mouse_up(
+                                MouseButton::Left,
+                                cx.listener(move |_this, _, _, cx| {
+                                    let app = launch_app.clone();
+                                    cx.spawn(async move |this, cx| {
+                                        let result = cx
+                                            .background_executor()
+                                            .spawn(async move {
+                                                crate::linux::launch_excluded(&app)
+                                            })
+                                            .await;
+                                        let _ = this.update(cx, |this, cx| {
+                                            match result {
+                                                Ok(()) => {}
+                                                Err(e) => this.set_banner(e, "error"),
+                                            }
+                                            this.send(DaemonCmd::GetSplitTunnelProcesses);
+                                            cx.notify();
+                                        });
+                                    })
+                                    .detach();
+                                }),
+                            ),
                     ),
             );
             let _ = app_name;
