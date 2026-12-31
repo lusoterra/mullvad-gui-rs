@@ -77,9 +77,9 @@ pub fn debug_log(msg: String) {
     }
 }
 
-/// Display containing (`x`, `y`), or the first display (same fallback the
-/// layer-shell placement uses).
-pub fn display_for_point(cx: &App, x: i32, y: i32) -> Option<Arc<dyn gpui::PlatformDisplay>> {
+/// Bounds of the display containing (`x`, `y`), or of the first display
+/// (same fallback the layer-shell placement uses).
+pub fn display_bounds_for_point(cx: &App, x: i32, y: i32) -> Option<Bounds<Pixels>> {
     let displays = cx.displays();
     displays
         .iter()
@@ -92,8 +92,8 @@ pub fn display_for_point(cx: &App, x: i32, y: i32) -> Option<Arc<dyn gpui::Platf
                 && fy >= f32::from(b.top())
                 && fy < f32::from(b.bottom())
         })
-        .cloned()
-        .or_else(|| displays.first().cloned())
+        .or_else(|| displays.first())
+        .map(|d| d.bounds())
 }
 
 /// Window origin for the normal-window fallback: centered horizontally on
@@ -101,8 +101,7 @@ pub fn display_for_point(cx: &App, x: i32, y: i32) -> Option<Arc<dyn gpui::Platf
 /// fully inside the display so the window can never overflow an edge.
 pub fn fallback_origin(cx: &App, tray_point: Option<(i32, i32)>) -> Option<Point<Pixels>> {
     let (x, y) = tray_point?;
-    let disp = display_for_point(cx, x, y)?;
-    let b = disp.bounds();
+    let b = display_bounds_for_point(cx, x, y)?;
     let win_w = f32::from(px(theme::WINDOW_W));
     let win_h = f32::from(px(theme::WINDOW_H));
     let (dw, dh) = (f32::from(b.size.width), f32::from(b.size.height));
@@ -124,11 +123,9 @@ pub fn fallback_origin(cx: &App, tray_point: Option<(i32, i32)>) -> Option<Point
 /// the tray icon at (`x`, `y`) (global screen coords from ksni), on the
 /// display containing that point (falling back to the first display).
 pub fn placement_for_point(cx: &App, x: i32, y: i32) -> (bool, f32, f32) {
-    let disp = display_for_point(cx, x, y);
-    let Some(disp) = disp else {
+    let Some(b) = display_bounds_for_point(cx, x, y) else {
         return (false, 8.0, 44.0);
     };
-    let b = disp.bounds();
     let (dw, dh) = (f32::from(b.size.width), f32::from(b.size.height));
     let local_x = x as f32 - f32::from(b.left());
     let local_y = y as f32 - f32::from(b.top());
