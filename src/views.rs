@@ -710,9 +710,8 @@ impl MullvadApp {
             }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    this.map_drag = None;
-                    cx.notify();
+                cx.listener(|this, ev, _, cx| {
+                    this.on_map_mouse_up(ev, cx);
                 }),
             )
             .on_mouse_up_out(
@@ -736,7 +735,7 @@ impl MullvadApp {
                 center_lat,
                 center_lon,
                 zoom,
-                0.5,
+                crate::map::CENTER_Y_FRAC,
                 Some(weak),
             )));
 

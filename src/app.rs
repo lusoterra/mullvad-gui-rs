@@ -6,7 +6,8 @@ use std::time::Instant;
 
 use gpui::{
     Animation, AnimationExt, AppContext, Bounds, Context, Entity, InteractiveElement, IntoElement,
-    MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Point, ScrollDelta, ScrollEvent,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point,
+    ScrollDelta, ScrollEvent,
     ScrollHandle, Styled, Window, div, ease_in_out, px, rgb,
 };
 use mullvad_management_interface::client::DaemonEvent;
@@ -759,7 +760,9 @@ impl MullvadApp {
         if dy == 0.0 {
             return;
         }
-        let factor = (1.0 - dy as f64 * 0.08).clamp(0.5, 2.0);
+        // GPUI scroll delta: positive = scroll up (both X11 and Wayland
+        // backends), so wheel-up (dy > 0) zooms in.
+        let factor = (1.0 + dy as f64 * 0.08).clamp(0.5, 2.0);
         let (clat, clon, cz) = self.effective_camera();
         let new_zoom = (cz * factor).clamp(1.0, 14.0);
         // Zoom toward the cursor when we know the map bounds.
@@ -805,6 +808,62 @@ impl MullvadApp {
         self.map_center_lat =
             (start_lat + f32::from((ev.position.y - start.y) / scale_y) as f64).clamp(-80.0, 80.0);
         cx.notify();
+    }
+
+    /// Mouse-up on the map: if the press barely moved, treat it as a click
+    /// and select the nearest city dot to the cursor.
+    pub fn on_map_mouse_up(&mut self, ev: &MouseUpEvent, cx: &mut Context<Self>) {
+        if ev.button != MouseButton::Left {
+            return;
+        }
+        let Some((start, _, _)) = self.map_drag.take() else {
+            return;
+        };
+        let moved = (ev.position.x - start.x).abs() + (ev.position.y - start.y).abs();
+        if moved < px(6.) {
+            self.on_map_click(ev.position, cx);
+        }
+        cx.notify();
+    }
+
+    pub fn on_map_click(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(bounds) = self.map_bounds else { return };
+        let Some(list) = &self.relay_list else { return };
+        let (clat, clon, zoom) = self.effective_camera();
+        let mut best: Option<(f32, LocationConstraint)> = None;
+        for country in &list.countries {
+            for city in &country.cities {
+                let p = crate::map::project(
+                    city.latitude,
+                    city.longitude,
+                    bounds,
+                    clat,
+                    clon,
+                    zoom,
+                    crate::map::CENTER_Y_FRAC,
+                );
+                let dx = f32::from(p.x - pos.x);
+                let dy = f32::from(p.y - pos.y);
+                let dist = (dx * dx + dy * dy).sqrt();
+                if dist < 16.0
+                    && best.as_ref().is_none_or(|(bd, _)| dist < *bd)
+                {
+                    best = Some((
+                        dist,
+                        LocationConstraint::Location(
+                            GeographicLocationConstraint::City(
+                                country.code.clone(),
+                                city.code.clone(),
+                            ),
+                        ),
+                    ));
+                }
+            }
+        }
+        if let Some((_, loc)) = best {
+            self.set_location_constraint(loc);
+            cx.notify();
+        }
     }
 
     pub fn connect(&mut self, cx: &mut Context<Self>) {
@@ -1120,16 +1179,32 @@ impl MullvadApp {
                     } => {
                         self.feature_indicators = Some(feature_indicators.clone());
                         if !prev_connected {
-                            let loc = location
-                                .as_ref()
-                                .map(|l| {
-                                    format!("{}, {}", l.city.clone().unwrap_or_default(), l.country)
-                                })
-                                .unwrap_or_else(|| self.selected_location_label());
-                            self.system_notify("Connected to Mullvad", &loc, cx);
-                            if let Some(gloc) = location {
-                                let (lat, lon) = (gloc.latitude, gloc.longitude);
-                                self.map_go_to(lat, lon, 5.0, cx);
+                            if self.tunnel_state.is_some() {
+                                // A real connect transition (not the initial
+                                // snapshot after launch/window recreation):
+                                // notify once and fly the camera in.
+                                let loc = location
+                                    .as_ref()
+                                    .map(|l| {
+                                        format!(
+                                            "{}, {}",
+                                            l.city.clone().unwrap_or_default(),
+                                            l.country
+                                        )
+                                    })
+                                    .unwrap_or_else(|| self.selected_location_label());
+                                self.system_notify("Connected to Mullvad", &loc, cx);
+                                if let Some(gloc) = location {
+                                    let (lat, lon) = (gloc.latitude, gloc.longitude);
+                                    self.map_go_to(lat, lon, 5.0, cx);
+                                }
+                            } else if let Some(gloc) = location {
+                                // Initial snapshot: place the camera on the
+                                // server instantly, without animation/notify.
+                                self.map_anim = None;
+                                self.map_center_lat = gloc.latitude;
+                                self.map_center_lon = gloc.longitude;
+                                self.map_zoom = 5.0;
                             }
                         }
                     }
@@ -1139,7 +1214,7 @@ impl MullvadApp {
                         ..
                     } => {
                         self.feature_indicators = Some(feature_indicators.clone());
-                        if !was_connecting {
+                        if !was_connecting && self.tunnel_state.is_some() {
                             self.system_notify("Connecting to Mullvad", "", cx);
                             if let Some(gloc) = location {
                                 let (lat, lon) = (gloc.latitude, gloc.longitude);
@@ -1258,6 +1333,23 @@ impl gpui::Render for MullvadApp {
         self.settle_map_animation();
         if self.map_anim.is_some() {
             window.request_animation_frame();
+        }
+        // Keep map dragging alive when the cursor leaves the window:
+        // window-level mouse listeners (re-registered every frame).
+        {
+            let weak_move = cx.entity().downgrade();
+            window.on_mouse_event(move |ev: &MouseMoveEvent, _phase, _window, cx| {
+                let _ = weak_move.update(cx, |this, cx| this.on_map_drag_move(ev, cx));
+            });
+            let weak_up = cx.entity().downgrade();
+            window.on_mouse_event(move |ev: &MouseUpEvent, _phase, _window, _cx| {
+                if ev.button == MouseButton::Left {
+                    let _ = weak_up.update(_cx, |this, cx| {
+                        this.map_drag = None;
+                        cx.notify();
+                    });
+                }
+            });
         }
         let nav_back = self.nav_back;
         let screen_el = div()
