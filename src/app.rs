@@ -927,7 +927,8 @@ impl MullvadApp {
 
     pub fn handle_tray_action(&mut self, action: TrayAction, cx: &mut Context<Self>) {
         match action {
-            TrayAction::Activate { .. } => {
+            TrayAction::Activate { x, y, .. } => {
+                crate::set_tray_placement(cx, x, y);
                 self.toggle_window(cx);
             }
             TrayAction::Connect => self.connect(cx),

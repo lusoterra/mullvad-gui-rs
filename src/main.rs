@@ -53,6 +53,51 @@ pub struct WinState {
     tray_tx: Option<tokio::sync::mpsc::UnboundedSender<crate::tray::TrayState>>,
     gui: guisettings::GuiSettings,
     start_minimized: bool,
+    /// Layer-shell placement computed from the last tray activation point:
+    /// (top_anchored, margin_right_px, margin_edge_px).
+    placement: Option<(bool, f32, f32)>,
+}
+
+/// Compute layer-shell placement that centers the window horizontally on
+/// the tray icon at (`x`, `y`) (global screen coords from ksni), on the
+/// display containing that point (falling back to the first display).
+pub fn placement_for_point(cx: &App, x: i32, y: i32) -> (bool, f32, f32) {
+    let displays = cx.displays();
+    let disp = displays
+        .iter()
+        .find(|d| {
+            let b = d.bounds();
+            let fx = x as f32;
+            let fy = y as f32;
+            fx >= f32::from(b.left())
+                && fx < f32::from(b.right())
+                && fy >= f32::from(b.top())
+                && fy < f32::from(b.bottom())
+        })
+        .or_else(|| displays.first());
+    let Some(disp) = disp else {
+        return (false, 8.0, 44.0);
+    };
+    let b = disp.bounds();
+    let (dw, dh) = (f32::from(b.size.width), f32::from(b.size.height));
+    let local_x = x as f32 - f32::from(b.left());
+    let local_y = y as f32 - f32::from(b.top());
+    let top_anchored = local_y < dh / 2.0;
+    let win_w = f32::from(gpui::px(theme::WINDOW_W));
+    let margin_right = (dw - local_x - win_w / 2.0).clamp(0.0, (dw - win_w).max(0.0));
+    let margin_edge = if top_anchored {
+        (local_y + 26.0).clamp(8.0, 200.0)
+    } else {
+        (dh - local_y + 26.0).clamp(8.0, 200.0)
+    };
+    (top_anchored, margin_right, margin_edge)
+}
+
+pub fn set_tray_placement(cx: &App, x: i32, y: i32) {
+    let placement = placement_for_point(cx, x, y);
+    if let Some(g) = cx.try_global::<WindowGlobal>() {
+        g.0.lock().unwrap().placement = Some(placement);
+    }
 }
 
 /// GPUI global holding the main-window state (for tray show/hide).
@@ -119,7 +164,7 @@ pub fn hide_main_window(cx: &mut App) {
 }
 
 fn open_main_window(cx: &mut App) {
-    let (state_arc, layer, cmd_tx, tray_tx, gui, start_minimized) = {
+    let (state_arc, layer, cmd_tx, tray_tx, gui, start_minimized, placement) = {
         let g = cx.global::<WindowGlobal>();
         let mut st = g.0.lock().unwrap();
         if st.opening || st.handle.is_some() {
@@ -133,6 +178,7 @@ fn open_main_window(cx: &mut App) {
             st.tray_tx.clone(),
             st.gui.clone(),
             st.start_minimized,
+            st.placement,
         )
     };
 
@@ -146,9 +192,16 @@ fn open_main_window(cx: &mut App) {
             kind: WindowKind::LayerShell(LayerShellOptions {
                 namespace: "mullvad-gui-rs".to_string(),
                 layer: Layer::Top,
-                anchor: Anchor::BOTTOM | Anchor::RIGHT,
+                anchor: match placement {
+                    Some((true, _, _)) => Anchor::TOP | Anchor::RIGHT,
+                    _ => Anchor::BOTTOM | Anchor::RIGHT,
+                },
                 exclusive_zone: None,
-                margin: Some((px(0.), px(8.), px(44.), px(0.))),
+                margin: Some(match placement {
+                    Some((true, right, edge)) => (px(edge), px(right), px(0.), px(0.)),
+                    Some((false, right, edge)) => (px(0.), px(right), px(edge), px(0.)),
+                    None => (px(0.), px(8.), px(44.), px(0.)),
+                }),
                 keyboard_interactivity: KeyboardInteractivity::OnDemand,
                 ..Default::default()
             }),
@@ -292,6 +345,7 @@ fn main() {
                 tray_tx: Some(tray_state_tx.clone()),
                 gui: gui.clone(),
                 start_minimized,
+                placement: None,
             };
             let state_arc = Arc::new(Mutex::new(state));
             cx.set_global(WindowGlobal(state_arc.clone()));
@@ -340,8 +394,11 @@ fn main() {
                                 st.cmd_tx.clone()
                             };
                             match action {
-                                TrayAction::Activate { .. } => {
-                                    _cx.update(|app| show_main_window(app));
+                                TrayAction::Activate { x, y, .. } => {
+                                    _cx.update(|app| {
+                                        set_tray_placement(app, x, y);
+                                        show_main_window(app);
+                                    });
                                 }
                                 TrayAction::Connect => {
                                     let _ = cmd_tx.send(DaemonCmd::Connect);

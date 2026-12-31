@@ -381,7 +381,7 @@ pub fn set_autostart(enabled: bool) -> std::io::Result<()> {
                 let exe =
                     std::env::current_exe().unwrap_or_else(|_| PathBuf::from("mullvad-gui-rs"));
                 let body = format!(
-                    "[Desktop Entry]\nType=Application\nName=Mullvad VPN\nExec={}\nIcon=mullvad-vpn\nTerminal=false\nCategories=Network;\nX-GNOME-Autostart-enabled=true\n",
+                    "[Desktop Entry]\nType=Application\nName=Mullvad VPN\nExec={} --minimized\nIcon=mullvad-vpn\nTerminal=false\nCategories=Network;\nX-GNOME-Autostart-enabled=true\n",
                     exe.display()
                 );
                 std::fs::write(&target, body)?;
