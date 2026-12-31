@@ -284,10 +284,20 @@ pub struct MullvadApp {
     pub ticker_started: bool,
     pub features_expanded: bool,
 
-    // Screen slide transitions (offsets mirror the official client's
-    // view-transition directions; see transitions in upstream Electron).
+    // Screen slide transitions, mirroring upstream transition-hooks.ts:
+    // both the old and new screens slide (no fade, no background flash).
     pub nav_serial: u64,
-    pub nav_from: (f32, f32),
+    pub nav_kind: NavKind,
+    pub nav_prev: Option<Screen>,
+    pub nav_start: Instant,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NavKind {
+    Show,
+    Push,
+    Pop,
+    Dismiss,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -422,7 +432,9 @@ impl MullvadApp {
             ticker_started: false,
             features_expanded: false,
             nav_serial: 0,
-            nav_from: (0.0, 480.0),
+            nav_kind: NavKind::Show,
+            nav_prev: Some(Screen::Launch),
+            nav_start: Instant::now(),
         };
         this
     }
@@ -471,8 +483,13 @@ impl MullvadApp {
 
     pub fn navigate(&mut self, target: Screen, cx: &mut Context<Self>) {
         self.nav_serial += 1;
-        // Push: new screen slides in from the right.
-        self.nav_from = (320.0, 0.0);
+        self.nav_kind = NavKind::Push;
+        self.nav_start = Instant::now();
+        self.nav_prev = if target != self.screen && !cx.reduce_motion() {
+            Some(self.screen.clone())
+        } else {
+            None
+        };
         if target != self.screen {
             self.history.push(self.screen.clone());
             self.screen = target;
@@ -485,8 +502,13 @@ impl MullvadApp {
 
     pub fn replace_screen(&mut self, target: Screen, cx: &mut Context<Self>) {
         self.nav_serial += 1;
-        // Show (root replacement / first load): slides up from the bottom.
-        self.nav_from = (0.0, 480.0);
+        self.nav_kind = NavKind::Show;
+        self.nav_start = Instant::now();
+        self.nav_prev = if target != self.screen && !cx.reduce_motion() {
+            Some(self.screen.clone())
+        } else {
+            None
+        };
         self.screen = target;
         self.history.clear();
         self.scroll = ScrollHandle::default();
@@ -497,11 +519,17 @@ impl MullvadApp {
     pub fn go_back(&mut self, cx: &mut Context<Self>) {
         self.nav_serial += 1;
         let target = self.history.pop().unwrap_or_else(|| self.screen.parent());
-        // Pop: slide in from the left; returning to a root screen dismisses
-        // downward from the top (upstream TransitionType::dismiss).
-        self.nav_from = match target {
-            Screen::Main | Screen::Login | Screen::Launch => (0.0, -28.0),
-            _ => (-106.0, 0.0),
+        // Pop: slide in from the left; returning to a root screen
+        // dismisses downward (upstream TransitionType::dismiss).
+        self.nav_kind = match target {
+            Screen::Main | Screen::Login | Screen::Launch => NavKind::Dismiss,
+            _ => NavKind::Pop,
+        };
+        self.nav_start = Instant::now();
+        self.nav_prev = if target != self.screen && !cx.reduce_motion() {
+            Some(self.screen.clone())
+        } else {
+            None
         };
         self.screen = target;
         self.scroll = ScrollHandle::default();
@@ -1813,20 +1841,58 @@ impl gpui::Render for MullvadApp {
         {
             window.request_animation_frame();
         }
-        let nav_from = self.nav_from;
-        let screen_el = div()
-            .size_full()
-            .with_animation(
-                ("screen", self.nav_serial),
-                Animation::new(std::time::Duration::from_millis(450)).with_easing(ease_in_out),
-                move |el, delta| {
-                    let remain = 1.0 - delta;
-                    el.left(px(nav_from.0 * remain))
-                        .top(px(nav_from.1 * remain))
-                        .opacity(delta)
-                },
-            )
-            .child(self.render_screen(cx));
+        let nav_dur = std::time::Duration::from_millis(450);
+        let transitioning =
+            self.nav_prev.is_some() && self.nav_start.elapsed() < nav_dur;
+        if self.nav_prev.is_some() && !transitioning {
+            self.nav_prev = None;
+        }
+        let screen_el: gpui::Div = if transitioning {
+            let win_w = f32::from(window.bounds().size.width);
+            let win_h = f32::from(window.bounds().size.height);
+            // (new_from, old_to, old_in_front) per upstream
+            // transition-hooks.ts transforms.
+            let (new_from, old_to, old_front) = match self.nav_kind {
+                NavKind::Show => ((0.0, win_h), (0.0, 0.0), false),
+                NavKind::Push => ((win_w, 0.0), (-0.33 * win_w, 0.0), false),
+                NavKind::Pop => ((-0.33 * win_w, 0.0), (win_w, 0.0), true),
+                NavKind::Dismiss => ((0.0, 0.0), (0.0, win_h), true),
+            };
+            window.request_animation_frame();
+            let prev_screen = self.nav_prev.clone().unwrap();
+            let current = self.screen.clone();
+            let serial = self.nav_serial;
+            let new_el = div()
+                .absolute()
+                .inset_0()
+                .with_animation(
+                    ("nav-new", serial),
+                    Animation::new(nav_dur).with_easing(ease_in_out),
+                    move |el, delta| {
+                        let r = 1.0 - delta;
+                        el.left(px(new_from.0 * r)).top(px(new_from.1 * r))
+                    },
+                )
+                .child(self.render_screen_for(current, cx));
+            let old_el = div()
+                .absolute()
+                .inset_0()
+                .with_animation(
+                    ("nav-old", serial),
+                    Animation::new(nav_dur).with_easing(ease_in_out),
+                    move |el, delta| el.left(px(old_to.0 * delta)).top(px(old_to.1 * delta)),
+                )
+                .child(self.render_screen_for(prev_screen, cx));
+            let mut wrap = div().size_full().relative();
+            if old_front {
+                wrap = wrap.child(new_el).child(old_el);
+            } else {
+                wrap = wrap.child(old_el).child(new_el);
+            }
+            wrap
+        } else {
+            div().size_full().child(self.render_screen(cx))
+        };
         div()
             .size_full()
             .bg(rgb(DARK_BLUE))

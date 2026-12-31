@@ -80,7 +80,12 @@ pub fn fmt_duration(secs: u64) -> String {
 
 impl MullvadApp {
     pub fn render_screen(&mut self, cx: &mut Context<Self>) -> Div {
-        match self.screen.clone() {
+        let screen = self.screen.clone();
+        self.render_screen_for(screen, cx)
+    }
+
+    pub fn render_screen_for(&mut self, screen: Screen, cx: &mut Context<Self>) -> Div {
+        match screen {
             Screen::Launch => self.launch_view(cx),
             Screen::Login => self.login_view(cx),
             Screen::TooManyDevices => self.too_many_devices_view(cx),
