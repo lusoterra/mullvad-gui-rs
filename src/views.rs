@@ -1333,7 +1333,7 @@ impl MullvadApp {
         // Official panel: 12px radius, dark translucent (no backdrop
         // blur in GPUI, so alpha approximates it), max height leaves a
         // gap under the header instead of touching it.
-        let panel_alpha = if self.features_expanded { 0.85 } else { 0.62 };
+        let panel_alpha = if self.features_expanded { 0.78 } else { 0.5 };
         let panel = div()
             .absolute()
             .left(px(12.))

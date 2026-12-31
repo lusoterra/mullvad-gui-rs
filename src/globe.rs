@@ -378,7 +378,7 @@ pub fn render_globe(
                     let lf = la / 255.0;
                     let land_frac = lf * lf * (3.0 - 2.0 * lf);
                     let diffuse = p.dot(light).clamp(0.0, 1.0);
-                    let shade = 0.80 + 0.20 * diffuse;
+                    let shade = 0.90 + 0.10 * diffuse;
                     let r = (OCEAN.0 * (1.0 - land_frac) + lr * land_frac) * shade;
                     let g = (OCEAN.1 * (1.0 - land_frac) + lg * land_frac) * shade;
                     let bl = (OCEAN.2 * (1.0 - land_frac) + lb * land_frac) * shade;

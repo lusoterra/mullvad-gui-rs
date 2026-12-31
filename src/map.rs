@@ -136,42 +136,70 @@ pub(crate) fn paint_marker(
     };
     match kind {
         MarkerKind::City => {
-            let r = px(3.4 * scale);
-            paint_circle(window, shadow_center, r, Some(alpha_col(0x000000, 0.35)), None, None);
+            // Quiet dot: ordinary cities stay subtle so the emphasized
+            // markers dominate (official desktop globe shows one marker).
+            let r = px(2.4 * scale);
+            paint_circle(window, shadow_center, r, Some(alpha_col(0x000000, 0.3)), None, None);
             paint_circle(
                 window,
                 center,
                 r,
-                Some(alpha_col(theme::CHALK, 0.95)),
+                Some(alpha_col(theme::CHALK, 0.55)),
                 Some(px(1.0)),
-                Some(alpha_col(theme::WHITE, 0.9)),
+                Some(alpha_col(theme::WHITE, 0.35)),
             );
         }
         MarkerKind::Selected | MarkerKind::Current => {
-            let (core, halo) = if kind == MarkerKind::Selected {
-                (theme::MARKER_UNSECURE, theme::MARKER_UNSECURE)
+            let core = if kind == MarkerKind::Selected {
+                theme::MARKER_UNSECURE
             } else {
-                (theme::MARKER_SECURE, theme::MARKER_SECURE)
+                theme::MARKER_SECURE
             };
-            // Radar halo: two expanding rings, staggered by half a phase.
+            // Soft outer halo disc (official marker look).
+            let halo_r = px((15.0 + pulse * 5.0) * scale);
+            paint_circle(
+                window,
+                center,
+                halo_r,
+                Some(alpha_col(core, 0.20)),
+                None,
+                None,
+            );
+            // Radar rings expanding from the marker.
             for i in 0..2 {
                 let ph = (pulse + i as f32 * 0.5) % 1.0;
-                let r = px((6.0 + ph * 15.0) * scale);
+                let r = px((7.0 + ph * 15.0) * scale);
                 paint_circle(
                     window,
                     center,
                     r,
                     None,
                     Some(px(1.5)),
-                    Some(alpha_col(halo, (1.0 - ph) * 0.45)),
+                    Some(alpha_col(core, (1.0 - ph) * 0.4)),
                 );
             }
-            let r = px(5.0 * scale);
-            paint_circle(window, shadow_center, r, Some(alpha_col(0x000000, 0.35)), None, None);
+            // Translucent inner disc, then the solid core with a white
+            // outline and center dot.
+            paint_circle(
+                window,
+                shadow_center,
+                px(8.0 * scale),
+                Some(alpha_col(0x000000, 0.3)),
+                None,
+                None,
+            );
             paint_circle(
                 window,
                 center,
-                r,
+                px(8.0 * scale),
+                Some(alpha_col(core, 0.45)),
+                None,
+                None,
+            );
+            paint_circle(
+                window,
+                center,
+                px(4.5 * scale),
                 Some(rgb(core).into()),
                 Some(px(1.5)),
                 Some(alpha_col(theme::WHITE, 0.95)),
@@ -190,7 +218,7 @@ pub(crate) fn paint_marker(
         paint_circle(
             window,
             center,
-            px(11.0),
+            px(12.0),
             None,
             Some(px(1.5)),
             Some(alpha_col(theme::WHITE, 0.9)),
