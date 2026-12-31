@@ -4,7 +4,7 @@
 
 use gpui::{
     AnyElement, App, Context, Div, FontWeight, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Pixels, Styled, Window, div, px, rgb, svg,
+    ParentElement, Pixels, Stateful, Styled, Window, div, px, rgb, svg,
 };
 
 use crate::app::{MullvadApp, Screen};
@@ -226,12 +226,14 @@ pub fn small_text(text: impl Into<String>) -> Div {
 /// A full-width settings row: title (+ optional subtitle) on the left,
 /// accessory widget (switch, chevron, value text) on the right.
 pub fn setting_row(
+    id: &str,
     left: Div,
     right: impl IntoElement,
     on_click: Option<Handler>,
     cx: &mut Context<MullvadApp>,
-) -> Div {
+) -> Stateful<Div> {
     let mut row = div()
+        .id(id.to_string())
         .w_full()
         .flex()
         .flex_row()
@@ -329,7 +331,7 @@ pub fn nav_row(
     subtitle: Option<String>,
     right_text: Option<String>,
     target: Screen,
-) -> Div {
+) -> Stateful<Div> {
     let right: Div = div()
         .flex()
         .items_center()
@@ -342,8 +344,8 @@ pub fn nav_row(
             None => div(),
         })
         .child(icon("icon-chevron-right", px(18.)).text_color(text_secondary()));
-    let _ = id;
     setting_row(
+        id,
         row_label(title, subtitle),
         right,
         Some(handler(move |this, _, cx| {
@@ -361,9 +363,9 @@ pub fn toggle_row(
     checked: bool,
     enabled: bool,
     on_toggle: Handler,
-) -> Div {
+) -> Stateful<Div> {
     let switch_el = switch(cx, id, checked, enabled, on_toggle);
-    setting_row(row_label(title, subtitle), switch_el, None, cx)
+    setting_row(id, row_label(title, subtitle), switch_el, None, cx)
 }
 
 pub fn radio_row(
@@ -373,7 +375,7 @@ pub fn radio_row(
     subtitle: Option<String>,
     selected: bool,
     on_click: Handler,
-) -> Div {
+) -> Stateful<Div> {
     let dot = div()
         .size(px(22.))
         .rounded_full()
@@ -387,8 +389,7 @@ pub fn radio_row(
         } else {
             div().size(px(12.))
         });
-    let _ = id;
-    setting_row(row_label(title, subtitle), dot, Some(on_click), cx)
+    setting_row(id, row_label(title, subtitle), dot, Some(on_click), cx)
 }
 
 /// Small rounded label pill, used for active feature indicators on the

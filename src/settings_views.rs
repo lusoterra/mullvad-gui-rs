@@ -957,6 +957,7 @@ impl MullvadApp {
                 ))
                 .into_any_element(),
             setting_row(
+                "multihop-entry-location",
                 row_label("Entry location", None),
                 div()
                     .flex()
@@ -977,6 +978,7 @@ impl MullvadApp {
             )
             .into_any_element(),
             setting_row(
+                "multihop-entry-filter",
                 row_label("Entry server filter", None),
                 icon("icon-chevron-right", px(18.)).text_color(text_secondary()),
                 Some(handler(|this, _, cx| {
@@ -1208,7 +1210,7 @@ impl MullvadApp {
                 SelectedObfuscation::Lwo => Some(Screen::Lwo),
                 _ => None,
             };
-            let mut row = radio_row(
+            let mut row: AnyElement = radio_row(
                 cx,
                 &format!("obf-{label}"),
                 label,
@@ -1228,8 +1230,7 @@ impl MullvadApp {
                     obs.selected_obfuscation = m;
                     this.send(DaemonCmd::SetObfuscationSettings(obs));
                     cx.notify();
-                }),
-            );
+                }),).into_any_element();
             if let Some(screen) = port_screen {
                 row = div()
                     .flex()
@@ -1248,9 +1249,10 @@ impl MullvadApp {
                                     this.navigate(screen.clone(), cx);
                                 }),
                             ),
-                    );
+                    )
+                    .into_any_element();
             }
-            children.push(row.into_any_element());
+            children.push(row);
         }
         children.extend(self.with_banner(Vec::new()));
         self.scaffold(cx, &self.tr("Anti-censorship"), children)
