@@ -215,59 +215,30 @@ pub fn rotate_around_axis(v: Vec3, axis: Vec3, angle: f32) -> Vec3 {
         .add(axis.scale(axis.dot(v) * (1.0 - c)))
 }
 
-/// Trackball drag step: rotate `center` (unit vector) by the shortest-arc
-/// rotation taking surface point `prev` to `now` (both unit vectors in
-/// world space, invariant under camera moves). Stable at high latitudes,
-/// unlike lat/lon-delta dragging where longitude swings wildly near the
-/// poles. Returns the new center unit vector.
-pub fn drag_rotate(center: Vec3, prev: Vec3, now: Vec3) -> Vec3 {
-    let axis = prev.cross(now);
-    let sin_t = axis.len();
-    let cos_t = prev.dot(now).clamp(-1.0, 1.0);
-    if sin_t < 1e-6 || cos_t > 0.99999 {
-        return center;
-    }
-    rotate_around_axis(center, axis.scale(1.0 / sin_t), cos_t.acos())
+/// Focal length in pixels for a viewport height (matches `basis()`).
+pub fn focal_px(viewport_height: Pixels) -> f32 {
+    (f32::from(viewport_height) / 2.0) / (FOV_DEGREES.to_radians() / 2.0).tan()
 }
 
-/// Full trackball step for a drag event: rotate `center` so the grabbed
-/// surface point `prev` ends up under `cursor`, given that `now` was the
-/// surface point under the cursor before the move. A single shortest-arc
-/// rotation of the center leaves a roll residual (the camera's up-vector
-/// is re-derived from lat/lon), so iterate: measure the point actually
-/// under the cursor under the candidate camera and correct toward `prev`.
-/// Converges in 2-3 iterations even for large single-event jumps.
-pub fn track_center(
-    center0: Vec3,
-    dist: f32,
-    bounds: Bounds<Pixels>,
-    center_y_frac: f32,
-    cursor: Point<Pixels>,
-    prev: Vec3,
-    now: Vec3,
-) -> Vec3 {
-    // Rotating the camera by R moves a fixed point p to the screen
-    // position previously showing R^-1 p, so to bring `prev` under the
-    // cursor (currently showing `u`) we rotate by arc(u -> prev).
-    let mut center = center0;
-    let mut u = now;
-    for _ in 0..4 {
-        center = drag_rotate(center, u, prev);
-        let (lat, lon) = vec3_to_lat_lon(center);
-        let cam = GlobeCamera {
-            center_lat: lat,
-            center_lon: lon,
-            dist,
-        };
-        let Some(measured) = cam.unproject_vec3(cursor, bounds, center_y_frac) else {
-            break;
-        };
-        u = measured;
-        if u.dot(prev) > 0.9999 {
-            break;
-        }
-    }
-    center
+/// Pan step for a drag delta: yaw the camera center around the world
+/// Y axis, then pitch around its (recomputed) east axis, so north stays
+/// up and the globe follows the cursor like a flat map pan. The rad/px
+/// scale is derived from the perspective at the disc center:
+/// a center rotation of θ moves a fixed point by `focal*θ/(dist-1)` px,
+/// so θ = Δpx*(dist-1)/focal. Works even when the cursor leaves the
+/// disc (pure pixel deltas), unlike ray-based tracking.
+pub fn pan_center(center: Vec3, dx_px: f32, dy_px: f32, focal: f32, dist: f32) -> Vec3 {
+    // Screen derivative at the disc center: Δpx ≈ focal*θ/(dist-1) for
+    // pitch, and focal*cos(lat)*θ/(dist-1) for yaw (longitude degrees
+    // shrink toward the poles). Clamp cos(lat) so polar pans stay sane.
+    let k_pitch = (dist - 1.0).max(0.05) / focal;
+    let cos_lat = center.y.clamp(-1.0, 1.0).asin().cos().max(0.25);
+    let k_yaw = k_pitch / cos_lat;
+    // Ry(+θ) increases longitude; cursor right (dx>0) must move the
+    // surface right, i.e. center longitude decreases.
+    let c1 = rotate_around_axis(center, Vec3::new(0.0, 1.0, 0.0), -dx_px * k_yaw);
+    let right = c1.scale(-1.0).cross(Vec3::new(0.0, 1.0, 0.0)).normalized();
+    rotate_around_axis(c1, right, -dy_px * k_pitch)
 }
 
 /// Map the shared 2D-map zoom (1.0 = whole world width) to a globe camera
@@ -678,40 +649,42 @@ mod tests {
     }
 
     #[test]
-    fn drag_rotate_tracks_cursor_at_high_latitude() {
-        // Simulate a drag at 56N: press at pixel A, move to pixel B.
-        // After rotating the center, the grabbed point (prev) must land
-        // under the cursor (pixel B) - and stay sane (no longitude whip).
-        let cam = GlobeCamera {
-            center_lat: 56.0,
-            center_lon: 18.0,
-            dist: 2.6,
-        };
+    fn pan_center_moves_points_with_the_cursor() {
+        // Dragging right/down by (dx, dy) pixels should move a fixed
+        // surface point right/down by roughly the same amount, at both
+        // moderate and high latitude, and keep north up.
         let b = bounds();
-        let pa = point(px(158.), px(164.));
-        let pb = point(px(118.), px(149.));
-        let prev = cam.unproject_vec3(pa, b, 0.30).expect("press on disc");
-        let now = cam.unproject_vec3(pb, b, 0.30).expect("cursor on disc");
-        let center = lat_lon_to_vec3(cam.center_lat, cam.center_lon);
-        let new_center = track_center(center, cam.dist, b, 0.30, pb, prev, now);
-        let (nlat, nlon) = vec3_to_lat_lon(new_center);
-        let cam2 = GlobeCamera {
-            center_lat: nlat,
-            center_lon: nlon,
-            dist: cam.dist,
-        };
-        let under_cursor = cam2
-            .unproject_vec3(pb, b, 0.30)
-            .expect("cursor still on disc");
-        let (glat, glon) = vec3_to_lat_lon(prev);
-        let (ulat, ulon) = vec3_to_lat_lon(under_cursor);
-        assert!((ulat - glat).abs() < 1.0, "lat {glat} -> {ulat}");
-        let d = (ulon - glon).abs() % 360.0;
-        let d = d.min(360.0 - d);
-        assert!(d < 1.0, "lon {glon} -> {ulon}");
-        // And the center must not have whipsawed across the map.
-        assert!((nlon - 18.0).abs() < 30.0, "center lon {nlon}");
-        assert!((nlat - 56.0).abs() < 30.0, "center lat {nlat}");
+        let focal = focal_px(b.size.height);
+        for (clat, clon) in [(56.0, 18.0), (20.0, -40.0), (-30.0, 100.0)] {
+            let cam = GlobeCamera {
+                center_lat: clat,
+                center_lon: clon,
+                dist: 2.6,
+            };
+            let probe = (clat + 4.0, clon + 5.0);
+            let p0 = cam
+                .project_lat_lon(probe.0, probe.1, b, 0.30)
+                .expect("probe visible");
+            let center = lat_lon_to_vec3(clat, clon);
+            let moved = pan_center(center, 24.0, 10.0, focal, cam.dist);
+            let (nlat, nlon) = vec3_to_lat_lon(moved);
+            let cam2 = GlobeCamera {
+                center_lat: nlat,
+                center_lon: nlon,
+                dist: cam.dist,
+            };
+            let p1 = cam2
+                .project_lat_lon(probe.0, probe.1, b, 0.30)
+                .expect("probe still visible");
+            let dx = f32::from(p1.x - p0.x);
+            let dy = f32::from(p1.y - p0.y);
+            assert!((dx - 24.0).abs() < 9.0, "dx {dx} at ({clat},{clon})");
+            assert!((dy - 10.0).abs() < 9.0, "dy {dy} at ({clat},{clon})");
+            // Yaw-only pan keeps the center latitude (north stays up).
+            let yawed = pan_center(center, 30.0, 0.0, focal, cam.dist);
+            let (ylat, _) = vec3_to_lat_lon(yawed);
+            assert!((ylat - clat).abs() < 0.6, "yaw lat {clat} -> {ylat}");
+        }
     }
 
     #[test]

@@ -760,7 +760,7 @@ impl MullvadApp {
                     MouseButton::Left,
                     cx.listener(|this, _, _, _cx| {
                         this.map_drag = None;
-                        this.globe_grab = None;
+                        this.globe_last = None;
                     }),
                 )
                 .child(div().absolute().inset_0().child(img(frame).w_full().h_full()))
