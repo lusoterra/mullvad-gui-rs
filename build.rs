@@ -11,8 +11,8 @@
 use std::io::Cursor;
 use std::path::PathBuf;
 
-const W: u32 = 960;
-const H: u32 = 504;
+const W: u32 = 2880;
+const H: u32 = 1512;
 const LAND: [u8; 4] = [41, 77, 115, 255]; // theme::LAND (#294D73)
 
 fn main() {

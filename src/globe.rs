@@ -402,7 +402,10 @@ pub fn render_globe(
                     let u = (lon + 180.0) / 360.0 * tex.w as f32 - 0.5;
                     let v = (90.0 - lat) / 180.0 * tex.h as f32 - 0.5;
                     let (lr, lg, lb, la) = sample_land(tex, u, v);
-                    let land_frac = la / 255.0;
+                    // Smoothstep the land alpha so coasts stay crisp
+                    // instead of bilinearly smeared.
+                    let lf = la / 255.0;
+                    let land_frac = lf * lf * (3.0 - 2.0 * lf);
                     let diffuse = p.dot(light).clamp(0.0, 1.0);
                     let shade = 0.80 + 0.20 * diffuse;
                     let r = (OCEAN.0 * (1.0 - land_frac) + lr * land_frac) * shade;
