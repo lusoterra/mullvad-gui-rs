@@ -29,6 +29,15 @@ fn wrap_lon_diff(d: f64) -> f64 {
 /// Zoom 1.0 shows the whole world width across the bounds.
 pub const CENTER_Y_FRAC: f32 = 0.30;
 
+/// Uniform pixels-per-degree scale for the 2D map: the smaller of the
+/// width/360 and height/180 scales, so the landmass texture keeps its
+/// true aspect at every zoom (markers and image always agree).
+pub fn view_scale(bounds: Bounds<Pixels>, zoom: f64) -> Pixels {
+    let sx = f32::from(bounds.size.width) / 360.0;
+    let sy = f32::from(bounds.size.height) / 180.0;
+    px(sx.min(sy) * zoom as f32)
+}
+
 pub fn project(
     lat: f64,
     lon: f64,
@@ -38,8 +47,8 @@ pub fn project(
     zoom: f64,
     center_y_frac: f32,
 ) -> Point<Pixels> {
-    let scale_x = bounds.size.width / 360.0 * zoom as f32;
-    let scale_y = bounds.size.height / 180.0 * zoom as f32;
+    let scale_x = view_scale(bounds, zoom);
+    let scale_y = scale_x;
     let cx = bounds.left() + bounds.size.width / 2.0;
     let cy = bounds.top() + bounds.size.height * center_y_frac;
     point(

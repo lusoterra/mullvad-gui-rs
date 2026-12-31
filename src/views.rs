@@ -5,8 +5,8 @@ use std::collections::HashSet;
 
 use gpui::{
     AnyElement, ClipboardItem, Context, Div, FontWeight, Hsla, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, Pixels, StatefulInteractiveElement, Styled, div, img, px, rgb,
-    prelude::FluentBuilder,
+    MouseButton, ParentElement, Pixels, StatefulInteractiveElement, Styled, StyledImage, div, img,
+    px, rgb, prelude::FluentBuilder,
 };
 use mullvad_types::constraints::Constraint;
 use mullvad_types::relay_constraints::{
@@ -722,8 +722,9 @@ impl MullvadApp {
         let bounds = self.map_bounds.unwrap_or_else(|| {
             gpui::Bounds::new(gpui::point(px(0.), px(0.)), gpui::size(px(320.), px(300.)))
         });
-        let img_w = bounds.size.width * zoom as f32;
-        let img_h = bounds.size.height * zoom as f32;
+        let view_s = crate::map::view_scale(bounds, zoom);
+        let img_w = view_s * 360.0;
+        let img_h = view_s * 180.0;
         // Image layer is positioned relative to the map container, with
         // the camera center at 30% of the visible height (above the panel).
         let img_left = bounds.size.width / 2.0
@@ -843,7 +844,12 @@ impl MullvadApp {
                                 .top(img_top)
                                 .w(img_w)
                                 .h(img_h)
-                                .child(img("images/world.png").w_full().h_full())
+                                .child(
+                                    img("images/world.png")
+                                        .w_full()
+                                        .h_full()
+                                        .object_fit(gpui::ObjectFit::Fill),
+                                )
                                 .into_any_element()
                         })
                         .collect::<Vec<_>>(),
