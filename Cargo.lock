@@ -3716,6 +3716,7 @@ dependencies = [
  "mullvad-types",
  "notify-rust",
  "prost-types",
+ "resvg",
  "serde",
  "serde_json",
  "talpid-types",

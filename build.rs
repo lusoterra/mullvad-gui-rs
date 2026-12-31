@@ -105,7 +105,27 @@ fn main() {
     let out_dir = PathBuf::from(std::env::var("OUT_DIR").unwrap());
     std::fs::write(out_dir.join("world.png"), bytes).expect("write world.png");
 
+    rasterize_logo(&manifest_dir, &out_dir);
+
     generate_i18n(&manifest_dir, &out_dir);
+}
+
+/// Rasterize `assets/images/logo-icon.svg` to a 512x512 PNG so the logo
+/// stays crisp at any display scale (GPUI's SVG path is not HiDPI-sharp).
+fn rasterize_logo(manifest_dir: &PathBuf, out_dir: &PathBuf) {
+    let svg_path = manifest_dir.join("assets/images/logo-icon.svg");
+    println!("cargo:rerun-if-changed={}", svg_path.display());
+    let svg = std::fs::read(&svg_path).expect("read logo-icon.svg");
+    let tree = resvg::usvg::Tree::from_data(&svg, &resvg::usvg::Options::default())
+        .expect("parse logo-icon.svg");
+    let size = 512u32;
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(size, size).expect("logo pixmap");
+    let ts = tree.size();
+    let scale = size as f32 / ts.width().max(ts.height());
+    let transform = resvg::tiny_skia::Transform::from_scale(scale, scale);
+    resvg::render(&tree, transform, &mut pixmap.as_mut());
+    let png = pixmap.encode_png().expect("encode logo png");
+    std::fs::write(out_dir.join("logo-icon.png"), png).expect("write logo-icon.png");
 }
 
 /// Parse upstream .po catalogs (`assets/locales/<code>/*.po`, copied from the

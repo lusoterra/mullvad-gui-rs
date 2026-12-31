@@ -53,6 +53,9 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 
 [build-dependencies]
 image = { version = "0.25", default-features = false, features = ["png"] }
+# Rasterize the SVG logo to a high-res PNG at build time: GPUI's SVG
+# renderer rasterizes at limited scale, which looks pixelated on HiDPI.
+resvg = "0.49"
 
 [profile.release]
 lto = "thin"

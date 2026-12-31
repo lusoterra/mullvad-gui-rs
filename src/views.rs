@@ -156,7 +156,7 @@ impl MullvadApp {
     fn logo(&self, size: Pixels) -> Div {
         div()
             .size(size)
-            .child(img("images/logo-icon.svg").size_full())
+            .child(img("images/logo-icon.png").size_full())
     }
 
     // ---------- Launch ----------
@@ -599,7 +599,7 @@ impl MullvadApp {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .child(img("images/logo-icon.svg").size(px(32.))),
+                        .child(img("images/logo-icon.png").size(px(32.))),
                 )
                 .child(
                     div()

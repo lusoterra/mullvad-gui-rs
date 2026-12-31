@@ -8,6 +8,12 @@ use gpui::{AssetSource, Result, SharedString};
 pub struct Assets;
 
 fn load(path: &str) -> Option<Cow<'static, [u8]>> {
+    if path == "images/logo-icon.png" {
+        return Some(Cow::Borrowed(include_bytes!(concat!(
+            env!("OUT_DIR"),
+            "/logo-icon.png"
+        ))));
+    }
     if path == "images/world.png" {
         // Rasterized at build time by build.rs from Mullvad's geo assets.
         return Some(Cow::Borrowed(include_bytes!(concat!(
@@ -239,6 +245,7 @@ pub const ALL_PATHS: &[&str] = &[
     "icons/icon-settings-partial.svg",
     "icons/icon-show.svg",
     "icons/icon-trash.svg",
+    "images/logo-icon.png",
     "images/logo-icon.svg",
     "images/logo-text.svg",
     "images/daita-on-illustration.svg",
