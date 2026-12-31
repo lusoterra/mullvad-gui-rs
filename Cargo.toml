@@ -55,4 +55,3 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 
 [profile.release]
 lto = "thin"
-codegen-units = 1
