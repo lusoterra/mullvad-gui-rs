@@ -34,11 +34,12 @@ fn project(
     center_lat: f64,
     center_lon: f64,
     zoom: f64,
+    center_y_frac: f32,
 ) -> Point<Pixels> {
     let scale_x = bounds.size.width / 360.0 * zoom as f32;
     let scale_y = bounds.size.height / 180.0 * zoom as f32;
     let cx = bounds.left() + bounds.size.width / 2.0;
-    let cy = bounds.top() + bounds.size.height / 2.0;
+    let cy = bounds.top() + bounds.size.height * center_y_frac;
     point(
         cx + (wrap_lon_diff(lon - center_lon) as f32) * scale_x,
         cy - ((lat - center_lat) as f32) * scale_y,
@@ -89,8 +90,9 @@ pub fn marker_overlay(
     center_lat: f64,
     center_lon: f64,
     zoom: f64,
+    center_y_frac: f32,
     bounds_out: Option<WeakEntity<MullvadApp>>,
-) -> Canvas<(Vec<CityMarker>, f64, f64, f64)> {
+) -> Canvas<(Vec<CityMarker>, f64, f64, f64, f32)> {
     canvas(
         move |bounds, _window, cx| {
             if let Some(weak) = &bounds_out {
@@ -98,14 +100,28 @@ pub fn marker_overlay(
                     this.map_bounds = Some(bounds);
                 });
             }
-            (markers.clone(), center_lat, center_lon, zoom)
+            (markers.clone(), center_lat, center_lon, zoom, center_y_frac)
         },
         move |bounds,
-              (markers, center_lat, center_lon, zoom): (Vec<CityMarker>, f64, f64, f64),
+              (markers, center_lat, center_lon, zoom, center_y_frac): (
+            Vec<CityMarker>,
+            f64,
+            f64,
+            f64,
+            f32,
+        ),
               window,
               _cx| {
             for marker in &markers {
-                let center = project(marker.lat, marker.lon, bounds, center_lat, center_lon, zoom);
+                let center = project(
+                    marker.lat,
+                    marker.lon,
+                    bounds,
+                    center_lat,
+                    center_lon,
+                    zoom,
+                    center_y_frac,
+                );
                 // Cull markers well outside the visible area.
                 if center.x < bounds.left() - px(40.)
                     || center.x > bounds.right() + px(40.)
@@ -181,15 +197,15 @@ mod tests {
     fn project_known_cities() {
         let bounds = Bounds::new(point(px(0.), px(0.)), size(px(360.), px(180.)));
         // Gothenburg (57.7, 12.0): x = (192/360)*360 = 192, y = (32.3/180)*180 = 32.3
-        let p = project(57.7089, 11.9746, bounds, 0.0, 0.0, 1.0);
+        let p = project(57.7089, 11.9746, bounds, 0.0, 0.0, 1.0, 0.5);
         assert!((f32::from(p.x) - 192.0).abs() < 0.5);
         assert!((f32::from(p.y) - 32.3).abs() < 0.5);
         // Sydney (-33.9, 151.2)
-        let p = project(-33.8688, 151.2093, bounds, 0.0, 0.0, 1.0);
+        let p = project(-33.8688, 151.2093, bounds, 0.0, 0.0, 1.0, 0.5);
         assert!((f32::from(p.x) - 331.2).abs() < 0.5);
         assert!((f32::from(p.y) - 123.9).abs() < 0.5);
         // Zoomed in 4x on Gothenburg, Gothenburg is at the center.
-        let p = project(57.7089, 11.9746, bounds, 57.7089, 11.9746, 4.0);
+        let p = project(57.7089, 11.9746, bounds, 57.7089, 11.9746, 4.0, 0.5);
         assert!((f32::from(p.x) - 180.0).abs() < 0.5);
         assert!((f32::from(p.y) - 90.0).abs() < 0.5);
         let _ = Pixels::default();

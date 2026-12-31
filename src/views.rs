@@ -675,9 +675,11 @@ impl MullvadApp {
         });
         let img_w = bounds.size.width * zoom as f32;
         let img_h = bounds.size.height * zoom as f32;
-        let img_left = bounds.left() + bounds.size.width / 2.0
+        // Image layer is positioned relative to the map container, with
+        // the camera center at 30% of the visible height (above the panel).
+        let img_left = bounds.size.width / 2.0
             - (((center_lon + 180.0) / 360.0) as f32) * img_w;
-        let img_top = bounds.top() + bounds.size.height / 2.0
+        let img_top = bounds.size.height * 0.5
             - (((90.0 - center_lat) / 180.0) as f32) * img_h;
         let weak = cx.entity().downgrade();
         let map_area = div()
@@ -726,6 +728,7 @@ impl MullvadApp {
                 center_lat,
                 center_lon,
                 zoom,
+                0.5,
                 Some(weak),
             )));
 
@@ -1000,10 +1003,8 @@ impl MullvadApp {
 
         let panel_bg: Hsla = rgb(0x101823).into();
         let panel = div()
-            .absolute()
-            .left(px(8.))
-            .right(px(8.))
-            .bottom(px(8.))
+            .mx(px(8.))
+            .mb(px(8.))
             .rounded(px(8.))
             .border_1()
             .border_color(a(WHITE, 0.08))
@@ -1021,7 +1022,8 @@ impl MullvadApp {
             .flex_col()
             .bg(rgb(DARK_BLUE))
             .child(header)
-            .child(map_area.child(panel))
+            .child(map_area)
+            .child(panel)
     }
 
     // ---------- Location selection ----------
