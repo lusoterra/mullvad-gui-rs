@@ -31,10 +31,11 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use gpui::{
-    AnyWindowHandle, App, AppContext, Bounds, Global, KeyBinding, QuitMode, TitlebarOptions,
-    WeakEntity, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, actions,
+    AnyWindowHandle, App, AppContext, Bounds, Global, KeyBinding, Pixels, Point, QuitMode,
+    TitlebarOptions, WeakEntity, WindowBackgroundAppearance, WindowBounds, WindowKind,
+    WindowOptions, actions,
     layer_shell::{Anchor, KeyboardInteractivity, Layer, LayerShellOptions},
-    px, size,
+    point, px, size,
 };
 use gpui_platform::application;
 
@@ -57,14 +58,30 @@ pub struct WinState {
     /// Layer-shell placement computed from the last tray activation point:
     /// (top_anchored, margin_right_px, margin_edge_px).
     placement: Option<(bool, f32, f32)>,
+    /// Raw tray activation point (global coords from ksni), used to place
+    /// the normal-window fallback next to the tray icon.
+    tray_point: Option<(i32, i32)>,
 }
 
-/// Compute layer-shell placement that centers the window horizontally on
-/// the tray icon at (`x`, `y`) (global screen coords from ksni), on the
-/// display containing that point (falling back to the first display).
-pub fn placement_for_point(cx: &App, x: i32, y: i32) -> (bool, f32, f32) {
+/// Append a line to `$XDG_RUNTIME_DIR/mullvad-gui-rs.log` (also stderr):
+/// placement diagnostics that are invisible when launched from a .desktop
+/// file (user can inspect after a misaligned tray popup).
+pub fn debug_log(msg: String) {
+    eprintln!("mullvad-gui-rs: {msg}");
+    if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR") {
+        let path = std::path::PathBuf::from(dir).join("mullvad-gui-rs.log");
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+            use std::io::Write;
+            let _ = writeln!(f, "{msg}");
+        }
+    }
+}
+
+/// Display containing (`x`, `y`), or the first display (same fallback the
+/// layer-shell placement uses).
+pub fn display_for_point(cx: &App, x: i32, y: i32) -> Option<Arc<dyn gpui::PlatformDisplay>> {
     let displays = cx.displays();
-    let disp = displays
+    displays
         .iter()
         .find(|d| {
             let b = d.bounds();
@@ -75,7 +92,39 @@ pub fn placement_for_point(cx: &App, x: i32, y: i32) -> (bool, f32, f32) {
                 && fy >= f32::from(b.top())
                 && fy < f32::from(b.bottom())
         })
-        .or_else(|| displays.first());
+        .cloned()
+        .or_else(|| displays.first().cloned())
+}
+
+/// Window origin for the normal-window fallback: centered horizontally on
+/// the tray point, just above a bottom panel (below a top panel), clamped
+/// fully inside the display so the window can never overflow an edge.
+pub fn fallback_origin(cx: &App, tray_point: Option<(i32, i32)>) -> Option<Point<Pixels>> {
+    let (x, y) = tray_point?;
+    let disp = display_for_point(cx, x, y)?;
+    let b = disp.bounds();
+    let win_w = f32::from(px(theme::WINDOW_W));
+    let win_h = f32::from(px(theme::WINDOW_H));
+    let (dw, dh) = (f32::from(b.size.width), f32::from(b.size.height));
+    let local_x = x as f32 - f32::from(b.left());
+    let local_y = y as f32 - f32::from(b.top());
+    let ox = (local_x - win_w / 2.0).clamp(0.0, (dw - win_w).max(0.0));
+    let oy = if local_y < dh / 2.0 {
+        (local_y + 30.0).clamp(0.0, (dh - win_h).max(0.0))
+    } else {
+        (local_y - win_h - 30.0).clamp(0.0, (dh - win_h).max(0.0))
+    };
+    Some(point(
+        b.left() + px(ox),
+        b.top() + px(oy),
+    ))
+}
+
+/// Compute layer-shell placement that centers the window horizontally on
+/// the tray icon at (`x`, `y`) (global screen coords from ksni), on the
+/// display containing that point (falling back to the first display).
+pub fn placement_for_point(cx: &App, x: i32, y: i32) -> (bool, f32, f32) {
+    let disp = display_for_point(cx, x, y);
     let Some(disp) = disp else {
         return (false, 8.0, 44.0);
     };
@@ -91,13 +140,20 @@ pub fn placement_for_point(cx: &App, x: i32, y: i32) -> (bool, f32, f32) {
     } else {
         (dh - local_y + 26.0).clamp(8.0, 200.0)
     };
+    debug_log(format!(
+        "tray placement point=({x},{y}) display={dw}x{dh}@{},{:?} local=({local_x:.0},{local_y:.0}) top={top_anchored} margin_right={margin_right:.0} margin_edge={margin_edge:.0}",
+        f32::from(b.left()),
+        f32::from(b.top())
+    ));
     (top_anchored, margin_right, margin_edge)
 }
 
 pub fn set_tray_placement(cx: &App, x: i32, y: i32) {
     let placement = placement_for_point(cx, x, y);
     if let Some(g) = cx.try_global::<WindowGlobal>() {
-        g.0.lock().unwrap().placement = Some(placement);
+        let mut st = g.0.lock().unwrap();
+        st.placement = Some(placement);
+        st.tray_point = Some((x, y));
     }
 }
 
@@ -165,7 +221,7 @@ pub fn hide_main_window(cx: &mut App) {
 }
 
 fn open_main_window(cx: &mut App) {
-    let (state_arc, layer, cmd_tx, tray_tx, gui, start_minimized, placement) = {
+    let (state_arc, layer, cmd_tx, tray_tx, gui, start_minimized, placement, tray_point) = {
         let g = cx.global::<WindowGlobal>();
         let mut st = g.0.lock().unwrap();
         if st.opening || st.handle.is_some() {
@@ -180,10 +236,20 @@ fn open_main_window(cx: &mut App) {
             st.gui.clone(),
             st.start_minimized,
             st.placement,
+            st.tray_point,
         )
     };
 
-    let bounds = Bounds::centered(None, size(px(theme::WINDOW_W), px(theme::WINDOW_H)), cx);
+    let bounds = match (!layer)
+        .then(|| fallback_origin(cx, tray_point))
+        .flatten()
+    {
+        Some(origin) => Bounds::new(origin, size(px(theme::WINDOW_W), px(theme::WINDOW_H))),
+        None => Bounds::centered(None, size(px(theme::WINDOW_W), px(theme::WINDOW_H)), cx),
+    };
+    debug_log(format!(
+        "opening window layer={layer} bounds={bounds:?} tray_point={tray_point:?}"
+    ));
     let options = if layer {
         WindowOptions {
             titlebar: None,
@@ -283,9 +349,9 @@ fn open_main_window(cx: &mut App) {
                     st.opening = false;
                     let was = st.layer_shell;
                     if was {
-                        eprintln!(
-                            "mullvad-gui-rs: layer-shell window rejected ({e}); falling back to a normal window"
-                        );
+                        debug_log(format!(
+                            "layer-shell window rejected ({e}); falling back to a normal window"
+                        ));
                         st.layer_shell = false;
                     }
                     was
@@ -347,6 +413,7 @@ fn main() {
                 gui: gui.clone(),
                 start_minimized,
                 placement: None,
+                tray_point: None,
             };
             let state_arc = Arc::new(Mutex::new(state));
             cx.set_global(WindowGlobal(state_arc.clone()));
