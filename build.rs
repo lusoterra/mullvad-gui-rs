@@ -236,6 +236,83 @@ fn main() {
         std::fs::write(out_dir.join("coast.bin"), blob).expect("write coast.bin");
     }
 
+    // Country borders: upstream iOS ships `countries.geo.json` (the same
+    // dataset its map outlines use). Convert every polygon ring to unit
+    // sphere polylines (splitting at the antimeridian) in the same blob
+    // format as coast.bin so borders stay crisp at any zoom.
+    {
+        let geo_path = manifest_dir.join("assets/geo/countries.geo.json");
+        println!("cargo:rerun-if-changed={}", geo_path.display());
+        let text = std::fs::read_to_string(&geo_path).expect("read countries.geo.json");
+        let root: serde_json::Value =
+            serde_json::from_str(&text).expect("parse countries.geo.json");
+        let mut strips: Vec<Vec<[f32; 3]>> = Vec::new();
+        let features = root["features"].as_array().cloned().unwrap_or_default();
+        for feature in &features {
+            let geom = &feature["geometry"];
+            let gtype = geom["type"].as_str().unwrap_or("");
+            // Normalize to a list of polygons, each a list of rings,
+            // each ring a list of [lon, lat] helper via JSON traversal.
+            let polys: Vec<&serde_json::Value> = match gtype {
+                "Polygon" => vec![&geom["coordinates"]],
+                "MultiPolygon" => geom["coordinates"]
+                    .as_array()
+                    .map(|a| a.iter().collect())
+                    .unwrap_or_default(),
+                _ => Vec::new(),
+            };
+            for poly in polys {
+                let Some(rings) = poly.as_array() else { continue };
+                for ring in rings {
+                    let Some(coords) = ring.as_array() else {
+                        continue;
+                    };
+                    let mut run: Vec<[f32; 3]> = Vec::new();
+                    let mut prev_lon: Option<f64> = None;
+                    for c in coords {
+                        let (Some(lon), Some(lat)) = (c[0].as_f64(), c[1].as_f64()) else {
+                            continue;
+                        };
+                        if let Some(pl) = prev_lon
+                            && (lon - pl).abs() > 180.0
+                            && run.len() >= 2
+                        {
+                            strips.push(std::mem::take(&mut run));
+                        }
+                        prev_lon = Some(lon);
+                        let phi = (lat as f32).to_radians();
+                        let theta = (lon as f32).to_radians();
+                        run.push([
+                            phi.cos() * theta.sin(),
+                            phi.sin(),
+                            phi.cos() * theta.cos(),
+                        ]);
+                    }
+                    if run.len() >= 2 {
+                        strips.push(run);
+                    }
+                }
+            }
+        }
+        let total_points: usize = strips.iter().map(|s| s.len()).sum();
+        eprintln!(
+            "country borders: {} strips, {} points",
+            strips.len(),
+            total_points
+        );
+        let mut blob: Vec<u8> = Vec::new();
+        blob.extend_from_slice(&(strips.len() as u32).to_le_bytes());
+        for strip in &strips {
+            blob.extend_from_slice(&(strip.len() as u32).to_le_bytes());
+            for p in strip {
+                for c in p {
+                    blob.extend_from_slice(&c.to_le_bytes());
+                }
+            }
+        }
+        std::fs::write(out_dir.join("borders.bin"), blob).expect("write borders.bin");
+    }
+
     rasterize_logo(&manifest_dir, &out_dir);
 
     generate_i18n(&manifest_dir, &out_dir);

@@ -200,49 +200,67 @@ pub(crate) fn paint_marker(
 
 /// Transparent canvas overlay drawing city markers on top of the rasterized
 /// landmass image. `pulse` is a 0..1 phase for the selected/current rings.
+fn parse_strips(bytes: &[u8]) -> Vec<Vec<crate::globe::Vec3>> {
+    let mut pos = 0usize;
+    let read_u32 = |pos: &mut usize| -> u32 {
+        let v = u32::from_le_bytes(bytes[*pos..*pos + 4].try_into().unwrap());
+        *pos += 4;
+        v
+    };
+    let n_strips = read_u32(&mut pos) as usize;
+    let mut strips = Vec::with_capacity(n_strips);
+    for _ in 0..n_strips {
+        let n = read_u32(&mut pos) as usize;
+        let mut strip = Vec::with_capacity(n);
+        for _ in 0..n {
+            let mut c = [0f32; 3];
+            for slot in &mut c {
+                *slot = f32::from_le_bytes(bytes[pos..pos + 4].try_into().unwrap());
+                pos += 4;
+            }
+            strip.push(crate::globe::Vec3::new(c[0], c[1], c[2]));
+        }
+        strips.push(strip);
+    }
+    strips
+}
+
 /// Coastline polylines (unit-sphere points) derived at build time from
 /// the land triangles' boundary edges; drawn as crisp vector strokes.
 pub fn coastlines() -> &'static [Vec<crate::globe::Vec3>] {
     static COAST: std::sync::OnceLock<Vec<Vec<crate::globe::Vec3>>> = std::sync::OnceLock::new();
-    COAST.get_or_init(|| {
-        let bytes = include_bytes!(concat!(env!("OUT_DIR"), "/coast.bin"));
-        let mut pos = 0usize;
-        let read_u32 = |pos: &mut usize| -> u32 {
-            let v = u32::from_le_bytes(bytes[*pos..*pos + 4].try_into().unwrap());
-            *pos += 4;
-            v
-        };
-        let n_strips = read_u32(&mut pos) as usize;
-        let mut strips = Vec::with_capacity(n_strips);
-        for _ in 0..n_strips {
-            let n = read_u32(&mut pos) as usize;
-            let mut strip = Vec::with_capacity(n);
-            for _ in 0..n {
-                let mut c = [0f32; 3];
-                for slot in &mut c {
-                    *slot = f32::from_le_bytes(bytes[pos..pos + 4].try_into().unwrap());
-                    pos += 4;
-                }
-                strip.push(crate::globe::Vec3::new(c[0], c[1], c[2]));
-            }
-            strips.push(strip);
-        }
-        strips
+    COAST.get_or_init(|| parse_strips(include_bytes!(concat!(env!("OUT_DIR"), "/coast.bin"))))
+}
+
+/// Country border polylines from upstream's `countries.geo.json`
+/// (the dataset the official iOS map outlines), rasterized to unit
+/// sphere strips at build time.
+pub fn country_borders() -> &'static [Vec<crate::globe::Vec3>] {
+    static BORDERS: std::sync::OnceLock<Vec<Vec<crate::globe::Vec3>>> =
+        std::sync::OnceLock::new();
+    BORDERS.get_or_init(|| {
+        parse_strips(include_bytes!(concat!(env!("OUT_DIR"), "/borders.bin")))
     })
 }
 
-pub(crate) fn paint_coast_run(window: &mut gpui::Window, run: &[Point<Pixels>]) {
+pub(crate) fn paint_polyline(
+    window: &mut gpui::Window,
+    run: &[Point<Pixels>],
+    width: Pixels,
+    color_hex: u32,
+    alpha: f32,
+) {
     if run.len() < 2 {
         return;
     }
-    let mut b = PathBuilder::stroke(px(1.6));
+    let mut b = PathBuilder::stroke(width);
     b.move_to(run[0]);
     for p in &run[1..] {
         b.line_to(*p);
     }
     if let Ok(path) = b.build() {
-        let mut col: gpui::Hsla = rgb(0x081726).into();
-        col.a = 0.95;
+        let mut col: gpui::Hsla = rgb(color_hex).into();
+        col.a = alpha;
         window.paint_path(path, col);
     }
 }
@@ -286,7 +304,25 @@ pub fn marker_overlay(
         ),
               window,
               _cx| {
-            // Vector coastline under the markers (always crisp).
+            // Country borders, then vector coastlines (always crisp).
+            for strip in country_borders() {
+                let mut run: Vec<Point<Pixels>> = Vec::new();
+                for p in strip {
+                    let (la, lo) = crate::globe::vec3_to_lat_lon(*p);
+                    let sp = project(la, lo, bounds, center_lat, center_lon, zoom, center_y_frac);
+                    if sp.x < bounds.left() - px(40.)
+                        || sp.x > bounds.right() + px(40.)
+                        || sp.y < bounds.top() - px(40.)
+                        || sp.y > bounds.bottom() + px(40.)
+                    {
+                        paint_polyline(window, &run, px(1.1), 0x0A1B2A, 0.8);
+                        run.clear();
+                    } else {
+                        run.push(sp);
+                    }
+                }
+                paint_polyline(window, &run, px(1.1), 0x0A1B2A, 0.8);
+            }
             for strip in coastlines() {
                 let mut run: Vec<Point<Pixels>> = Vec::new();
                 for p in strip {
@@ -297,13 +333,13 @@ pub fn marker_overlay(
                         || sp.y < bounds.top() - px(40.)
                         || sp.y > bounds.bottom() + px(40.)
                     {
-                        paint_coast_run(window, &run);
+                        paint_polyline(window, &run, px(1.6), 0x081726, 0.95);
                         run.clear();
                     } else {
                         run.push(sp);
                     }
                 }
-                paint_coast_run(window, &run);
+                paint_polyline(window, &run, px(1.6), 0x081726, 0.95);
             }
             for marker in &markers {
                 let center = project(
@@ -387,6 +423,23 @@ pub fn spinner_overlay(phase: f32, diameter: Pixels) -> Canvas<f32> {
 mod tests {
     use super::*;
     use gpui::{Bounds, Pixels, point, px, size};
+
+    #[test]
+    fn country_borders_parse() {
+        let strips = country_borders();
+        assert!(strips.len() > 100, "border strips missing: {}", strips.len());
+        let total: usize = strips.iter().map(|s| s.len()).sum();
+        assert!(total > 3000, "too few border points: {total}");
+        // Belgium (50.85N, 4.35E) must have a border point nearby -
+        // the small-European-countries case.
+        let target = crate::globe::lat_lon_to_vec3(50.8503, 4.3517);
+        let nearest = strips
+            .iter()
+            .flatten()
+            .map(|p| p.sub(target).len())
+            .fold(f32::INFINITY, f32::min);
+        assert!(nearest < 0.03, "no border near Belgium: {nearest}");
+    }
 
     #[test]
     fn coastlines_parse() {
