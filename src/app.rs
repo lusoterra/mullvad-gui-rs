@@ -965,7 +965,7 @@ impl MullvadApp {
             let scale_y_new = b.size.height / 180.0 * new_zoom as f32;
             let nlon = clon as f32 + dlon - f32::from(ev.position.x - cx0) / f32::from(scale_x_new);
             let nlat = clat as f32 + dlat + f32::from(ev.position.y - cy0) / f32::from(scale_y_new);
-            self.map_center_lon = nlon as f64;
+            self.map_center_lon = ((nlon as f64 + 540.0) % 360.0) - 180.0;
             self.map_center_lat = (nlat as f64).clamp(-80.0, 80.0);
         } else {
             self.map_center_lat = clat;
@@ -1075,7 +1075,9 @@ impl MullvadApp {
         if scale_x == px(0.) || scale_y == px(0.) {
             return;
         }
-        self.map_center_lon = start_lon - f32::from((ev.position.x - start.x) / scale_x) as f64;
+        self.map_center_lon =
+            ((start_lon - f32::from((ev.position.x - start.x) / scale_x) as f64 + 540.0) % 360.0)
+                - 180.0;
         self.map_center_lat =
             (start_lat + f32::from((ev.position.y - start.y) / scale_y) as f64).clamp(-80.0, 80.0);
         cx.notify();

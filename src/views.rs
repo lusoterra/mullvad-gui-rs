@@ -828,14 +828,20 @@ impl MullvadApp {
                         this.map_drag = None;
                     }),
                 )
-                .child(
-                    div()
-                        .absolute()
-                        .left(img_left)
-                        .top(img_top)
-                        .w(img_w)
-                        .h(img_h)
-                        .child(img("images/world.png").w_full().h_full()),
+                .children(
+                    [-1.0f32, 0.0, 1.0]
+                        .iter()
+                        .map(|k| {
+                            div()
+                                .absolute()
+                                .left(img_left + img_w * *k)
+                                .top(img_top)
+                                .w(img_w)
+                                .h(img_h)
+                                .child(img("images/world.png").w_full().h_full())
+                                .into_any_element()
+                        })
+                        .collect::<Vec<_>>(),
                 )
                 .child(div().absolute().inset_0().child(marker_overlay(
                     markers,

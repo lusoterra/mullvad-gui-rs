@@ -89,6 +89,40 @@ fn main() {
         }
     }
 
+    // Coastline outline: darken land pixels that touch ocean so borders
+    // read crisply on both the 2D map and the globe (the official
+    // renderer draws contour lines along the coast).
+    {
+        let src = img.clone();
+        let outline = |c: u8| -> u8 { ((c as u16 * 2 + 24) / 3).min(255) as u8 };
+        for y in 0..H {
+            for x in 0..W {
+                let p = src.get_pixel(x, y);
+                if p[3] == 0 {
+                    continue;
+                }
+                let ocean_neighbor = [(1i32, 0i32), (-1, 0), (0, 1), (0, -1)]
+                    .iter()
+                    .any(|(dx, dy)| {
+                        let nx = x as i32 + dx;
+                        let ny = y as i32 + dy;
+                        nx < 0
+                            || ny < 0
+                            || nx >= W as i32
+                            || ny >= H as i32
+                            || src.get_pixel(nx as u32, ny as u32)[3] == 0
+                    });
+                if ocean_neighbor {
+                    img.put_pixel(
+                        x,
+                        y,
+                        image::Rgba([outline(p[0]), outline(p[1]), outline(p[2]), 255]),
+                    );
+                }
+            }
+        }
+    }
+
     let mut bytes = Vec::new();
     {
         let mut cursor = Cursor::new(&mut bytes);
