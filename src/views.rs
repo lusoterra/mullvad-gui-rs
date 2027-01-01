@@ -121,13 +121,17 @@ impl MullvadApp {
         }
     }
 
-    /// Scrollable page body used by most screens.
-    pub fn page(&self, children: Vec<AnyElement>) -> AnyElement {
+    /// Scrollable page body used by most screens. The wheel is
+    /// intercepted on the content wrapper (which registers after the
+    /// scroll container, so it sees the event first) and routed to the
+    /// smooth-scroll goal instead of the container's line-jump.
+    pub fn page(&mut self, cx: &mut Context<Self>, children: Vec<AnyElement>) -> AnyElement {
+        let scroll = self.scroll.clone();
         let mut col = div()
             .id(sid("page-scroll"))
             .flex_1()
             .overflow_y_scroll()
-            .track_scroll(&self.scroll);
+            .track_scroll(&scroll);
         col = col.child(
             div()
                 .flex()
@@ -136,6 +140,9 @@ impl MullvadApp {
                 .pt(px(8.))
                 .pb(px(24.))
                 .gap(px(4.))
+                .on_scroll(cx.listener(|this, ev, window, cx| {
+                    this.on_page_wheel(ev, window, cx);
+                }))
                 .children(children),
         );
         col.into_any_element()
@@ -361,7 +368,7 @@ impl MullvadApp {
             .flex()
             .flex_col()
             .bg(rgb(DARK_BLUE))
-            .child(self.page(children))
+            .child(self.page(cx, children))
     }
 
     pub fn too_many_devices_view(&mut self, cx: &mut Context<Self>) -> Div {
@@ -406,7 +413,7 @@ impl MullvadApp {
             .flex()
             .flex_col()
             .bg(rgb(DARK_BLUE))
-            .child(self.page(children))
+            .child(self.page(cx, children))
     }
 
     pub fn device_revoked_view(&mut self, cx: &mut Context<Self>) -> Div {
@@ -451,7 +458,7 @@ impl MullvadApp {
             .flex()
             .flex_col()
             .bg(rgb(DARK_BLUE))
-            .child(self.page(children))
+            .child(self.page(cx, children))
     }
 
     // ---------- Main ----------
@@ -1877,7 +1884,7 @@ impl MullvadApp {
         self.location_scaffold(cx, children)
     }
 
-    fn location_scaffold(&self, cx: &mut Context<Self>, children: Vec<AnyElement>) -> Div {
+    fn location_scaffold(&mut self, cx: &mut Context<Self>, children: Vec<AnyElement>) -> Div {
         let right = div().flex().items_center().child(icon_btn(
             cx,
             "icon-filter-circle",
@@ -1906,7 +1913,7 @@ impl MullvadApp {
                     .py(px(10.))
                     .child(self.location_search_input.clone()),
             )
-            .child(self.page(children))
+            .child(self.page(cx, children))
     }
 
     fn location_button_row<F>(
@@ -2086,7 +2093,7 @@ impl MullvadApp {
             .flex_col()
             .bg(rgb(DARK_BLUE))
             .child(screen_header(cx, "Filter servers", true, None, None))
-            .child(self.page(children))
+            .child(self.page(cx, children))
     }
 
     // ---------- Account ----------
@@ -2271,7 +2278,7 @@ impl MullvadApp {
             .flex_col()
             .bg(rgb(DARK_BLUE))
             .child(screen_header(cx, &self.tr("Account"), true, None, None))
-            .child(self.page(children))
+            .child(self.page(cx, children))
     }
 
     pub fn expired_view(&mut self, cx: &mut Context<Self>) -> Div {
@@ -2326,7 +2333,7 @@ impl MullvadApp {
             .flex_col()
             .bg(rgb(DARK_BLUE))
             .child(screen_header(cx, &self.tr("Out of time"), false, None, None))
-            .child(self.page(children))
+            .child(self.page(cx, children))
     }
 
     pub fn redeem_voucher_view(&mut self, cx: &mut Context<Self>) -> Div {
@@ -2375,7 +2382,7 @@ impl MullvadApp {
             .flex_col()
             .bg(rgb(DARK_BLUE))
             .child(screen_header(cx, &self.tr("Redeem voucher"), true, None, None))
-            .child(self.page(children))
+            .child(self.page(cx, children))
     }
 
     pub fn voucher_success_view(&mut self, cx: &mut Context<Self>) -> Div {
@@ -2412,7 +2419,7 @@ impl MullvadApp {
             .flex()
             .flex_col()
             .bg(rgb(DARK_BLUE))
-            .child(self.page(children))
+            .child(self.page(cx, children))
     }
 
     pub fn setup_finished_view(&mut self, cx: &mut Context<Self>) -> Div {
@@ -2477,6 +2484,6 @@ impl MullvadApp {
             .flex()
             .flex_col()
             .bg(rgb(DARK_BLUE))
-            .child(self.page(children))
+            .child(self.page(cx, children))
     }
 }

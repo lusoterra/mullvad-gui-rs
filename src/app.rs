@@ -265,6 +265,11 @@ pub struct MullvadApp {
     pub features_expanded: bool,
     /// DAITA information carousel slide (0/1).
     pub daita_slide: u8,
+    /// Smooth-scroll goal for the page container (None = at rest). The
+    /// render loop damps `self.scroll` toward it every frame, like the
+    /// map camera's goal smoothing.
+    pub smooth_scroll_target: Option<Point<Pixels>>,
+    pub smooth_scroll_last: Instant,
     /// Blurred panel backdrop keyed by the globe frame + panel rect.
     pub panel_blur_cache: Option<(GlobeCacheKey, [i64; 4], std::sync::Arc<gpui::RenderImage>)>,
 
@@ -410,6 +415,8 @@ impl MullvadApp {
             ticker_started: false,
             features_expanded: false,
             daita_slide: 0,
+            smooth_scroll_target: None,
+            smooth_scroll_last: Instant::now(),
             nav_serial: 0,
             nav_kind: NavKind::Show,
             nav_prev: Some(Screen::Launch),
@@ -481,6 +488,7 @@ impl MullvadApp {
             self.history.push(self.screen.clone());
             self.screen = target;
             self.scroll = ScrollHandle::default();
+            self.smooth_scroll_target = None;
         }
         self.banner = None;
         self.on_enter_screen(cx);
@@ -499,6 +507,7 @@ impl MullvadApp {
         self.screen = target;
         self.history.clear();
         self.scroll = ScrollHandle::default();
+        self.smooth_scroll_target = None;
         self.on_enter_screen(cx);
         cx.notify();
     }
@@ -520,6 +529,7 @@ impl MullvadApp {
         };
         self.screen = target;
         self.scroll = ScrollHandle::default();
+        self.smooth_scroll_target = None;
         self.banner = None;
         self.on_enter_screen(cx);
         cx.notify();
@@ -1303,6 +1313,39 @@ impl MullvadApp {
         self.last_map_use = Instant::now();
     }
 
+    /// Wheel over a page container: move the smooth-scroll goal instead
+    /// of jumping; the render loop glides `self.scroll` toward it.
+    /// Propagation is stopped so the container's built-in line-jump
+    /// scroll does not also apply the delta.
+    pub fn on_page_wheel(
+        &mut self,
+        ev: &ScrollEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let dy = match ev.delta {
+            ScrollDelta::Lines(p) => p.y * f32::from(window.line_height()),
+            ScrollDelta::Pixels(p) => f32::from(p.y),
+        };
+        if dy == 0.0 {
+            return;
+        }
+        let max = self.scroll.max_offset();
+        let cur = self.scroll.offset();
+        let base = self.smooth_scroll_target.unwrap_or(cur);
+        // GPUI scroll offsets live in [-max, 0] (0 = top); the wheel
+        // delta has the same sign convention (down = negative), so the
+        // goal accumulates directly in offset space.
+        let ty = (f32::from(base.y) + dy).clamp(-f32::from(max.y), 0.0);
+        self.smooth_scroll_target = Some(point(base.x, px(ty)));
+        // Stamp the chase clock now: no renders happen while idle, so
+        // the first post-wheel frame would otherwise see a huge dt and
+        // teleport straight to the goal.
+        self.smooth_scroll_last = Instant::now();
+        cx.stop_propagation();
+        cx.notify();
+    }
+
     /// Tray lock frame target per connection state (upstream
     /// tray-icon-controller targets: unsecured 0, secured 8, securing 9);
     /// the ticker walks the current frame toward it at 100ms/frame.
@@ -1914,6 +1957,24 @@ impl gpui::Render for MullvadApp {
                 self.map_zoom = lz.exp();
                 window.request_animation_frame();
             }
+        }
+        // Smooth page scrolling: damp the container offset toward the
+        // wheel goal (exponential, ~80ms time constant).
+        if let Some(target) = self.smooth_scroll_target {
+            let cur = self.scroll.offset();
+            let dt = self.smooth_scroll_last.elapsed().as_secs_f32().min(0.05);
+            self.smooth_scroll_last = Instant::now();
+            if (f32::from(target.y - cur.y)).abs() < 0.5 {
+                self.scroll.set_offset(target);
+                self.smooth_scroll_target = None;
+            } else {
+                let f = 1.0 - (-dt * 16.0).exp();
+                let ny = f32::from(cur.y) + f32::from(target.y - cur.y) * f;
+                self.scroll.set_offset(point(cur.x, px(ny)));
+                window.request_animation_frame();
+            }
+        } else {
+            self.smooth_scroll_last = Instant::now();
         }
         if self.map_anim.is_some()
             || matches!(

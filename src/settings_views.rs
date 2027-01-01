@@ -37,7 +37,7 @@ impl MullvadApp {
             .flex_col()
             .bg(rgb(DARK_BLUE))
             .child(screen_header(cx, title, true, None, None))
-            .child(self.page(children))
+            .child(self.page(cx, children))
     }
 
     fn nav_label_for_multihop(&self) -> &'static str {
