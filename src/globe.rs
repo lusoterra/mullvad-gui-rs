@@ -299,9 +299,12 @@ pub fn pan_center(center: Vec3, dx_px: f32, dy_px: f32, focal: f32, dist: f32) -
 
 /// Map the shared 2D-map zoom (1.0 = whole world width) to a globe camera
 /// distance. Zoom 1 -> 2.6 (whole globe fits, like the Android default),
-/// zoom 5 (the connect flight target) -> ~1.6, clamped to [1.15, 5.0].
+/// zoom 5 (the connect flight target) -> ~1.6. The zoom range itself is
+/// clamped to [1, 14] everywhere (wheel, damping, flights), so distance
+/// stays in [~1.18, 2.6] and the globe never shrinks past the full-disc
+/// view no matter how far out you scroll.
 pub fn dist_for_zoom(map_zoom: f64) -> f32 {
-    (2.6 * map_zoom.powf(-0.30)).clamp(1.15, 5.0) as f32
+    (2.6 * map_zoom.clamp(1.0, 14.0).powf(-0.30)).clamp(1.15, 2.6) as f32
 }
 
 // ---------------------------------------------------------------------------
@@ -1122,8 +1125,12 @@ mod tests {
         assert!((dist_for_zoom(1.0) - 2.6).abs() < 0.01);
         assert!(dist_for_zoom(5.0) < dist_for_zoom(1.0));
         assert!(dist_for_zoom(5.0) > 1.5 && dist_for_zoom(5.0) < 1.8);
-        assert!((dist_for_zoom(100.0) - 1.15).abs() < 0.01);
-        assert!((dist_for_zoom(0.01) - 5.0).abs() < 0.01);
+        assert!((dist_for_zoom(14.0) - 1.178).abs() < 0.01);
+        assert!(dist_for_zoom(100.0) > 1.15 && dist_for_zoom(100.0) < 1.2);
+        // Never shrinks past the full-disc view (dist 2.6 at zoom 1),
+        // however far below 1 the zoom value goes.
+        assert!((dist_for_zoom(0.01) - 2.6).abs() < 0.01);
+        assert!((dist_for_zoom(0.5) - 2.6).abs() < 0.01);
     }
 
     #[test]

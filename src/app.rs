@@ -1049,6 +1049,7 @@ impl MullvadApp {
     }
 
     pub fn map_go_to(&mut self, lat: f64, lon: f64, zoom: f64, cx: &mut Context<Self>) {
+        let zoom = zoom.clamp(1.0, 14.0);
         self.touch_map();
         self.goal_lat = lat;
         self.goal_lon = lon;
@@ -2137,6 +2138,8 @@ impl gpui::Render for MullvadApp {
             let dt = self.smoothing_last.elapsed().as_secs_f32();
             self.smoothing_last = Instant::now();
             let dlon = ((self.goal_lon - self.map_center_lon + 540.0) % 360.0) - 180.0;
+            self.goal_zoom = self.goal_zoom.clamp(1.0, 14.0);
+            self.map_zoom = self.map_zoom.clamp(1.0, 14.0);
             let done = (self.goal_lat - self.map_center_lat).abs() < 0.002
                 && dlon.abs() < 0.002
                 && (self.goal_zoom - self.map_zoom).abs() < 0.001;
