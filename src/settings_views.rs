@@ -752,60 +752,145 @@ impl MullvadApp {
             Some(iv) => format!("Rotate every {} days", iv.as_duration().as_secs() / 86400),
             None => "Rotate every 30 days (default)".to_string(),
         };
-        children.push(small_text(rotation_desc).into_any_element());
-        children.push(div().h(px(6.)).into_any_element());
-        children.push(
-            div()
-                .flex()
-                .flex_row()
-                .gap(px(8.))
-                .children(vec![
-                    (div().flex_1().child(button(
-                        cx,
-                        "wg-rotate-now",
-                        "Rotate now",
-                        BtnKind::Ghost,
-                        true,
-                        handler(|this, _, cx| {
-                            this.send(DaemonCmd::RotateWireguardKey);
-                            this.send(DaemonCmd::GetWireguardKey);
-                            this.set_banner("WireGuard key rotated.", "info");
-                            cx.notify();
-                        }),
-                    )))
+        children.push(div().h(px(4.)).into_any_element());
+        // Rotation interval: one full-width dropdown row (custom,
+        // opens an options sheet; the interval applies on selection).
+        let wg_open = self.wg_rotation_open;
+        let rot_row = div()
+            .id(sid("wg-rotation-row"))
+            .w_full()
+            .rounded(px(8.))
+            .bg(rgb(BLUE_20))
+            .px(px(16.))
+            .py(px(12.))
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .cursor_pointer()
+            .hover(|s| s.bg(rgb(BLUE_40)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .text_size(px(15.))
+                            .text_color(rgb(WHITE))
+                            .child("Auto-rotate key"),
+                    )
+                    .child(small_text(rotation_desc.clone())),
+            )
+            .child(
+                icon(
+                    if wg_open {
+                        "icon-chevron-up"
+                    } else {
+                        "icon-chevron-down"
+                    },
+                    px(20.),
+                )
+                .text_color(text_secondary()),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.wg_rotation_open = !this.wg_rotation_open;
+                    cx.notify();
+                }),
+            );
+        children.push(rot_row.into_any_element());
+        if wg_open {
+            let cur_days = rotation.map(|iv| iv.as_duration().as_secs() / 86400);
+            let mut opt_children: Vec<AnyElement> = Vec::new();
+            for (label, days) in [
+                ("Every 7 days", Some(7u64)),
+                ("Every 30 days", Some(30)),
+                ("Every 90 days", Some(90)),
+                ("Default (30 days)", None),
+            ] {
+                let is_cur = cur_days == days;
+                let days_c = days;
+                opt_children.push(
+                    div()
+                        .id(sid(&format!("wg-rot-opt-{label}")))
+                        .w_full()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(8.))
+                        .px(px(16.))
+                        .py(px(11.))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(a(WHITE, 0.04)))
+                        .child(if is_cur {
+                            icon("icon-checkmark", px(18.)).text_color(rgb(GREEN)).into_any_element()
+                        } else {
+                            div().w(px(18.)).into_any_element()
+                        })
+                        .child(
+                            div()
+                                .text_size(px(15.))
+                                .text_color(rgb(if is_cur { GREEN } else { WHITE }))
+                                .child(label),
+                        )
+                        .on_mouse_up(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, _, cx| {
+                                match days_c {
+                                    Some(d) => this.send(DaemonCmd::SetRotationInterval(
+                                        std::time::Duration::from_secs(d * 86400),
+                                    )),
+                                    None => {
+                                        this.send(DaemonCmd::ResetRotationInterval)
+                                    }
+                                }
+                                if let Some(st) = &mut this.settings {
+                                    st.tunnel_options.wireguard.rotation_interval =
+                                        days_c.map(|d| {
+                                            mullvad_types::wireguard::RotationInterval::new(
+                                                std::time::Duration::from_secs(d * 86400),
+                                            )
+                                            .expect("valid interval")
+                                        });
+                                }
+                                this.wg_rotation_open = false;
+                                cx.notify();
+                            }),
+                        )
+                        .into_any_element(),
+                );
+            }
+            children.push(
+                div()
+                    .w_full()
+                    .rounded(px(8.))
+                    .bg(rgb(BLUE_20))
+                    .flex()
+                    .flex_col()
+                    .children(opt_children)
                     .into_any_element(),
-                    (div().flex_1().child(button(
-                        cx,
-                        "wg-rotate-7d",
-                        "Auto-rotate: 7 days",
-                        BtnKind::Ghost,
-                        true,
-                        handler(|this, _, cx| {
-                            this.send(DaemonCmd::SetRotationInterval(
-                                std::time::Duration::from_secs(7 * 86400),
-                            ));
-                            cx.notify();
-                        }),
-                    )))
-                    .into_any_element(),
-                ])
-                .into_any_element(),
-        );
+            );
+        }
+        children.push(div().h(px(10.)).into_any_element());
         children.push(
-            div()
-                .pt(px(8.))
-                .child(button(
-                    cx,
-                    "wg-rotate-default",
-                    "Auto-rotate: default (30 days)",
-                    BtnKind::Ghost,
-                    true,
-                    handler(|this, _, cx| {
-                        this.send(DaemonCmd::ResetRotationInterval);
-                        cx.notify();
-                    }),
-                ))
-                .into_any_element(),
+            button(
+                cx,
+                "wg-rotate-now",
+                "Rotate key now",
+                BtnKind::Ghost,
+                true,
+                handler(|this, _, cx| {
+                    this.send(DaemonCmd::RotateWireguardKey);
+                    this.send(DaemonCmd::GetWireguardKey);
+                    this.set_banner("WireGuard key rotated.", "info");
+                    cx.notify();
+                }),
+            )
+            .into_any_element(),
         );
 
         children.push(section_title("Advanced").into_any_element());
@@ -1234,8 +1319,9 @@ impl MullvadApp {
                  try to block or throttle VPN connections.",
             ))
             .into_any_element(),
-            (div().h(px(8.))).into_any_element(),
+            div().h(px(8.)).into_any_element(),
         ];
+        let relay_list = self.relay_list.clone();
         let methods: [SelectedObfuscation; 7] = [
             SelectedObfuscation::Auto,
             SelectedObfuscation::Off,
@@ -1245,177 +1331,351 @@ impl MullvadApp {
             SelectedObfuscation::Quic,
             SelectedObfuscation::Lwo,
         ];
+        let mut method_cards: Vec<AnyElement> = Vec::new();
         for method in methods {
             let label = self.obfuscation_label(&method);
             let selected = current == method;
-            let m = method.clone();
-            let port_screen = match method {
-                SelectedObfuscation::WireguardPort => Some(Screen::WireguardPort),
-                SelectedObfuscation::Udp2Tcp => Some(Screen::Udp2Tcp),
-                SelectedObfuscation::Shadowsocks => Some(Screen::Shadowsocks),
-                SelectedObfuscation::Lwo => Some(Screen::Lwo),
-                _ => None,
+            let has_port = matches!(
+                method,
+                SelectedObfuscation::WireguardPort
+                    | SelectedObfuscation::Udp2Tcp
+                    | SelectedObfuscation::Shadowsocks
+                    | SelectedObfuscation::Lwo
+            );
+            let key = match &method {
+                SelectedObfuscation::WireguardPort => "wgport",
+                SelectedObfuscation::Udp2Tcp => "udp2tcp",
+                SelectedObfuscation::Shadowsocks => "shadowsocks",
+                SelectedObfuscation::Lwo => "lwo",
+                _ => "",
             };
-            let mut row: AnyElement = radio_row(
-                cx,
-                &format!("obf-{label}"),
-                label,
-                match method {
-                    SelectedObfuscation::Auto => Some("Let Mullvad pick the best method".into()),
-                    SelectedObfuscation::Off => Some("Connect directly with WireGuard".into()),
-                    SelectedObfuscation::Quic => Some("Hide WireGuard inside QUIC traffic".into()),
-                    _ => None,
-                },
-                selected,
-                handler(move |this, _, cx| {
-                    let m = m.clone();
-                    if let Some(st) = &mut this.settings {
-                        st.obfuscation_settings.selected_obfuscation = m.clone();
-                    }
-                    let mut obs = this.settings_or_default().obfuscation_settings;
-                    obs.selected_obfuscation = m;
-                    this.send(DaemonCmd::SetObfuscationSettings(obs));
-                    cx.notify();
-                }),).into_any_element();
-            if let Some(screen) = port_screen {
-                row = div()
+            let port_open = self.obf_port_open.as_deref() == Some(key);
+            let m = method.clone();
+            let mut card_children: Vec<AnyElement> = Vec::new();
+            card_children.push(
+                div()
+                    .id(sid(&format!("obf-{key}")))
+                    .w_full()
                     .flex()
                     .flex_row()
                     .items_center()
-                    .child(div().flex_1().child(row))
+                    .gap(px(10.))
+                    .px(px(16.))
+                    .py(px(13.))
+                    .cursor_pointer()
+                    .hover(|st| st.bg(a(WHITE, 0.04)))
+                    .rounded(px(8.))
                     .child(
                         div()
-                            .id(sid(&format!("obf-port-{label}")))
-                            .px(px(8.))
+                            .size(px(22.))
+                            .rounded_full()
+                            .border_1()
+                            .border_color(rgb(if selected { CHALK } else { 0x8CA0B5 }))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(if selected {
+                                div().size(px(12.)).rounded_full().bg(rgb(CHALK))
+                            } else {
+                                div().size(px(12.))
+                            }),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .child(
+                                div()
+                                    .text_size(px(15.))
+                                    .text_color(rgb(WHITE))
+                                    .child(label),
+                            )
+                            .child(match method {
+                                SelectedObfuscation::Auto => small_text(
+                                    "Let Mullvad pick the best method".to_string(),
+                                ),
+                                SelectedObfuscation::Off => small_text(
+                                    "Connect directly with WireGuard".to_string(),
+                                ),
+                                SelectedObfuscation::Quic => small_text(
+                                    "Hide WireGuard inside QUIC traffic".to_string(),
+                                ),
+                                _ => small_text(String::new()),
+                            }),
+                    )
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            let m = m.clone();
+                            if let Some(st) = &mut this.settings {
+                                st.obfuscation_settings.selected_obfuscation = m.clone();
+                            }
+                            let mut obs = this.settings_or_default().obfuscation_settings;
+                            obs.selected_obfuscation = m;
+                            this.send(DaemonCmd::SetObfuscationSettings(obs));
+                            cx.notify();
+                        }),
+                    )
+                    .into_any_element(),
+            );
+            if has_port {
+                let obs = &s.obfuscation_settings;
+                let current_port = match method {
+                    SelectedObfuscation::WireguardPort => obs.wireguard_port.get(),
+                    SelectedObfuscation::Udp2Tcp => obs.udp2tcp.port,
+                    SelectedObfuscation::Shadowsocks => obs.shadowsocks.port,
+                    _ => obs.lwo.port,
+                };
+                let port_label = match current_port {
+                    Constraint::Any => "Automatic".to_string(),
+                    Constraint::Only(pt) => pt.to_string(),
+                };
+                let key_s = key.to_string();
+                card_children.push(
+                    div()
+                        .id(sid(&format!("obf-port-{key}")))
+                        .w_full()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .px(px(16.))
+                        .pl(px(48.))
+                        .py(px(10.))
+                        .cursor_pointer()
+                        .hover(|st| st.bg(a(WHITE, 0.04)))
+                        .child(
+                            div()
+                                .text_size(px(14.))
+                                .text_color(text_secondary())
+                                .child("Port"),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(6.))
+                                .child(
+                                    div()
+                                        .text_size(px(14.))
+                                        .text_color(rgb(WHITE))
+                                        .child(port_label.to_string()),
+                                )
+                                .child(
+                                    icon(
+                                        if port_open {
+                                            "icon-chevron-up"
+                                        } else {
+                                            "icon-chevron-down"
+                                        },
+                                        px(18.),
+                                    )
+                                    .text_color(text_secondary()),
+                                ),
+                        )
+                        .on_mouse_up(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, _, cx| {
+                                this.obf_port_open =
+                                    if this.obf_port_open.as_deref() == Some(key_s.as_str()) {
+                                        None
+                                    } else {
+                                        Some(key_s.clone())
+                                    };
+                                cx.notify();
+                            }),
+                        )
+                        .into_any_element(),
+                );
+                if port_open {
+                    let mut ports: Vec<u16> = Vec::new();
+                    if let Some(list) = &relay_list {
+                        let ed = &list.wireguard;
+                        match method {
+                            SelectedObfuscation::WireguardPort => {
+                                for r in &ed.port_ranges {
+                                    let mut pt = *r.start();
+                                    while pt <= *r.end() {
+                                        ports.push(pt);
+                                        pt = pt.saturating_add(1);
+                                    }
+                                }
+                            }
+                            SelectedObfuscation::Shadowsocks => {
+                                for r in &ed.shadowsocks_port_ranges {
+                                    let mut pt = *r.start();
+                                    while pt <= *r.end() {
+                                        ports.push(pt);
+                                        pt = pt.saturating_add(1);
+                                    }
+                                }
+                            }
+                            SelectedObfuscation::Udp2Tcp => {
+                                ports.extend(ed.udp2tcp_ports.iter().copied())
+                            }
+                            _ => {
+                                ports.extend([51820u16, 53, 1194, 443, 80]);
+                                if let Constraint::Only(pt) = current_port
+                                    && !ports.contains(&pt)
+                                {
+                                    ports.push(pt);
+                                }
+                            }
+                        }
+                    }
+                    ports.sort();
+                    ports.dedup();
+                    let mut opts: Vec<AnyElement> = Vec::new();
+                    let auto_sel = current_port == Constraint::Any;
+                    let m2 = method.clone();
+                    opts.push(
+                        div()
+                            .id(sid(&format!("obf-port-auto-{key}")))
+                            .w_full()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(8.))
+                            .px(px(16.))
+                            .pl(px(48.))
+                            .py(px(10.))
                             .cursor_pointer()
-                            .child(icon("icon-chevron-right", px(20.)).text_color(text_secondary()))
+                            .hover(|st| st.bg(a(WHITE, 0.04)))
+                            .child(if auto_sel {
+                                icon("icon-checkmark", px(18.)).text_color(rgb(GREEN)).into_any_element()
+                            } else {
+                                div().w(px(18.)).into_any_element()
+                            })
+                            .child(
+                                div()
+                                    .text_size(px(14.))
+                                    .text_color(rgb(if auto_sel { GREEN } else { WHITE }))
+                                    .child("Automatic"),
+                            )
                             .on_mouse_up(
                                 MouseButton::Left,
                                 cx.listener(move |this, _, _, cx| {
-                                    this.navigate(screen.clone(), cx);
+                                    let m = m2.clone();
+                                    if let Some(st) = &mut this.settings {
+                                        st.obfuscation_settings.selected_obfuscation = m.clone();
+                                    }
+                                    let mut obs = this.settings_or_default().obfuscation_settings;
+                                    obs.selected_obfuscation = m;
+                                    this.send(DaemonCmd::SetObfuscationSettings(obs));
+                                    cx.notify();
                                 }),
-                            ),
-                    )
-                    .into_any_element();
+                            )
+                            .into_any_element(),
+                    );
+                    for &pt in &ports {
+                        let sel = current_port == Constraint::Only(pt);
+                        let m3 = method.clone();
+                        opts.push(
+                            div()
+                                .id(sid(&format!("obf-port-{key}-{pt}")))
+                                .w_full()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(8.))
+                                .px(px(16.))
+                                .pl(px(48.))
+                                .py(px(10.))
+                                .cursor_pointer()
+                                .hover(|st| st.bg(a(WHITE, 0.04)))
+                                .child(if sel {
+                                    icon("icon-checkmark", px(18.)).text_color(rgb(GREEN)).into_any_element()
+                                } else {
+                                    div().w(px(18.)).into_any_element()
+                                })
+                                .child(
+                                    div()
+                                        .text_size(px(14.))
+                                        .text_color(rgb(if sel { GREEN } else { WHITE }))
+                                        .child(pt.to_string()),
+                                )
+                                .on_mouse_up(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, _, _, cx| {
+                                        let m = m3.clone();
+                                        let mut obs =
+                                            this.settings_or_default().obfuscation_settings;
+                                        match m {
+                                            SelectedObfuscation::WireguardPort => {
+                                                obs.selected_obfuscation = m;
+                                                obs.wireguard_port = WireguardPortSettings::from(
+                                                    Constraint::Only(pt),
+                                                );
+                                            }
+                                            SelectedObfuscation::Udp2Tcp => {
+                                                obs.selected_obfuscation = m;
+                                                obs.udp2tcp =
+                                                    Udp2TcpObfuscationSettings {
+                                                        port: Constraint::Only(pt),
+                                                    };
+                                            }
+                                            SelectedObfuscation::Shadowsocks => {
+                                                obs.selected_obfuscation = m;
+                                                obs.shadowsocks = ShadowsocksSettings {
+                                                    port: Constraint::Only(pt),
+                                                };
+                                            }
+                                            SelectedObfuscation::Lwo => {
+                                                obs.selected_obfuscation = m;
+                                                obs.lwo = LwoSettings {
+                                                    port: Constraint::Only(pt),
+                                                };
+                                            }
+                                            _ => {}
+                                        }
+                                        this.send(DaemonCmd::SetObfuscationSettings(obs.clone()));
+                                        if let Some(st) = &mut this.settings {
+                                            st.obfuscation_settings = obs;
+                                        }
+                                        this.obf_port_open = None;
+                                        cx.notify();
+                                    }),
+                                )
+                                .into_any_element(),
+                        );
+                    }
+                    if ports.is_empty() {
+                        opts.push(
+                            small_text("Loading ports from the relay list…").into_any_element(),
+                        );
+                    }
+                    card_children.push(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .children(opts)
+                            .into_any_element(),
+                    );
+                }
             }
-            children.push(row);
+            method_cards.push(
+                div()
+                    .w_full()
+                    .rounded(px(8.))
+                    .bg(rgb(BLUE_20))
+                    .flex()
+                    .flex_col()
+                    .children(card_children)
+                    .into_any_element(),
+            );
+        }
+        for (i, c) in method_cards.into_iter().enumerate() {
+            if i > 0 {
+                children.push(div().h(px(8.)).into_any_element());
+            }
+            children.push(c);
         }
         children.extend(self.with_banner(Vec::new()));
         self.scaffold(cx, &self.tr("Anti-censorship"), children)
-    }
-
-    pub fn port_picker_view(&mut self, cx: &mut Context<Self>, title: &str) -> Div {
-        let s = self.settings_or_default();
-        let obs = &s.obfuscation_settings;
-        let (method, current_port) = match self.screen {
-            Screen::WireguardPort => (SelectedObfuscation::WireguardPort, obs.wireguard_port.get()),
-            Screen::Udp2Tcp => (SelectedObfuscation::Udp2Tcp, obs.udp2tcp.port),
-            Screen::Shadowsocks => (SelectedObfuscation::Shadowsocks, obs.shadowsocks.port),
-            _ => (SelectedObfuscation::Lwo, obs.lwo.port),
-        };
-        let mut ports: Vec<u16> = Vec::new();
-        if let Some(list) = &self.relay_list {
-            let ed = &list.wireguard;
-            match method {
-                SelectedObfuscation::WireguardPort => {
-                    for r in &ed.port_ranges {
-                        for p in r.clone() {
-                            ports.push(p);
-                        }
-                    }
-                }
-                SelectedObfuscation::Shadowsocks => {
-                    for r in &ed.shadowsocks_port_ranges {
-                        for p in r.clone() {
-                            ports.push(p);
-                        }
-                    }
-                }
-                SelectedObfuscation::Udp2Tcp => ports.extend(ed.udp2tcp_ports.iter().copied()),
-                _ => {
-                    // LWO has no dedicated port list in EndpointData; offer
-                    // the common WireGuard ports plus the current one.
-                    ports.extend([51820u16, 53, 1194, 443, 80]);
-                    if let Constraint::Only(p) = current_port
-                        && !ports.contains(&p)
-                    {
-                        ports.push(p);
-                    }
-                }
-            }
-        }
-        ports.sort();
-        ports.dedup();
-
-        let mut children: Vec<AnyElement> = vec![
-            (radio_row(
-                cx,
-                "port-auto",
-                &self.tr("Automatic"),
-                Some("Let Mullvad choose the port".into()),
-                current_port == Constraint::Any,
-                handler(move |this, _, cx| {
-                    this.set_obfuscation_port(None);
-                    cx.notify();
-                }),
-            ))
-            .into_any_element(),
-            (divider()).into_any_element(),
-        ];
-        for &port in &ports {
-            let selected = current_port == Constraint::Only(port);
-            children.push(
-                radio_row(
-                    cx,
-                    &format!("port-{port}"),
-                    &port.to_string(),
-                    None,
-                    selected,
-                    handler(move |this, _, cx| {
-                        this.set_obfuscation_port(Some(port));
-                        cx.notify();
-                    }),
-                )
-                .into_any_element(),
-            );
-        }
-        if ports.is_empty() {
-            children.push(
-                small_text("Loading available ports from the relay list…").into_any_element(),
-            );
-        }
-        children.extend(self.with_banner(Vec::new()));
-        self.scaffold(cx, title, children)
-    }
-
-    fn set_obfuscation_port(&mut self, port: Option<u16>) {
-        let constraint = match port {
-            Some(p) => Constraint::Only(p),
-            None => Constraint::Any,
-        };
-        let mut obs = self.settings_or_default().obfuscation_settings;
-        match self.screen {
-            Screen::WireguardPort => {
-                obs.selected_obfuscation = SelectedObfuscation::WireguardPort;
-                obs.wireguard_port = WireguardPortSettings::from(constraint);
-            }
-            Screen::Udp2Tcp => {
-                obs.selected_obfuscation = SelectedObfuscation::Udp2Tcp;
-                obs.udp2tcp = Udp2TcpObfuscationSettings { port: constraint };
-            }
-            Screen::Shadowsocks => {
-                obs.selected_obfuscation = SelectedObfuscation::Shadowsocks;
-                obs.shadowsocks = ShadowsocksSettings { port: constraint };
-            }
-            _ => {
-                obs.selected_obfuscation = SelectedObfuscation::Lwo;
-                obs.lwo = LwoSettings { port: constraint };
-            }
-        }
-        self.send(DaemonCmd::SetObfuscationSettings(obs.clone()));
-        if let Some(st) = &mut self.settings {
-            st.obfuscation_settings = obs;
-        }
     }
 
     // ---------- Split tunneling (Linux) ----------
@@ -1488,10 +1748,17 @@ impl MullvadApp {
                         .child(icon("icon-device", px(20.)).text_color(text_secondary())),
                 );
             }
+            // Text column clipped at the button: the name cell ends
+            // 108px before the row end (Launch pill ~80px + gaps), and
+            // a gradient inside the cell fades the tail out, so long
+            // names dissolve before the button instead of running
+            // underneath it at full opacity.
             row = row.child(
                 div()
+                    .relative()
                     .flex_1()
                     .min_w(px(0.))
+                    .overflow_hidden()
                     .flex()
                     .flex_col()
                     .child(
@@ -1511,25 +1778,22 @@ impl MullvadApp {
                             } else {
                                 "Launch without VPN"
                             }),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .right_0()
+                            .top_0()
+                            .bottom_0()
+                            .w(px(56.))
+                            .bg(linear_gradient(
+                                90.,
+                                linear_color_stop(Hsla::from(rgb(BLUE_20)).alpha(0.), 0.),
+                                linear_color_stop(Hsla::from(rgb(BLUE_20)).alpha(1.), 1.),
+                            )),
                     ),
             );
-            // Fade long names out BEFORE the button starts: the
-            // gradient strip ends where the Launch pill begins, so the
-            // text dissolves into the card instead of sliding under
-            // the button.
-            row = row.child(
-                div()
-                    .absolute()
-                    .right(px(96.))
-                    .top_0()
-                    .bottom_0()
-                    .w(px(48.))
-                    .bg(linear_gradient(
-                        90.,
-                        linear_color_stop(Hsla::from(rgb(BLUE_20)).alpha(0.), 0.),
-                        linear_color_stop(Hsla::from(rgb(BLUE_20)).alpha(1.), 1.),
-                    )),
-            );
+            row = row.child(div().w(px(84.)).flex_shrink_0());
             let launch_app = crate::linux::DesktopApp {
                 id: app.id.clone(),
                 name: app.name.clone(),

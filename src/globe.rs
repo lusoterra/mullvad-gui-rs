@@ -167,6 +167,17 @@ impl GlobeProjector {
     pub fn project_lat_lon(&self, lat: f64, lon: f64) -> Option<Point<Pixels>> {
         self.project(lat_lon_to_vec3(lat, lon))
     }
+
+    /// Opacity factor for a point near the horizon (limb): 1 in the
+    /// middle of the disc, fading to 0 at the visible-cap edge so
+    /// borders/coastlines/arcs dissolve into the sphere instead of
+    /// ending as a hard cut. `p_unit` need not be normalized.
+    pub fn limb_fade(&self, p_unit: Vec3) -> f32 {
+        // cos angular distance from view center; horizon at inv_dist.
+        let c = self.center.dot(p_unit.normalized());
+        let t = (c - self.inv_dist) / (1.0 - self.inv_dist).max(1e-4);
+        t.clamp(0.0, 1.0).powf(0.6)
+    }
 }
 
 impl GlobeCamera {
@@ -744,11 +755,11 @@ pub fn globe_overlay(
             let proj = GlobeProjector::new(&camera, bounds, center_y_frac);
             // Country borders + vector coastlines (crisp at any zoom),
             // under the arcs/markers. Strips whose bounding cap cannot
-            // intersect the visible cap are skipped outright. All runs
-            // of a layer go into ONE batched path (one scene object
-            // instead of hundreds), and points closer than ~1.2px on
-            // screen to the last kept point are decimated away - at
-            // overview zoom most strip points are sub-pixel apart.
+            // intersect the visible cap are skipped outright. Interior
+            // segments (limb fade >= 0.92) are batched into one path;
+            // rim segments are stroked individually with alpha scaled
+            // by the limb fade, so lines dissolve into the sphere
+            // instead of ending as a hard cut at the horizon.
             for (strips, caps, width, color, alpha) in [
                 (
                     crate::map::country_borders(),
@@ -767,22 +778,13 @@ pub fn globe_overlay(
             ] {
                 let mut batch = PathBuilder::stroke(width);
                 let mut any = false;
+                let mut rim: Vec<(Point<Pixels>, Point<Pixels>, f32)> = Vec::new();
                 for (strip, cap) in strips.iter().zip(caps.iter()) {
                     if !strip_maybe_visible(&proj, cap) {
                         continue;
                     }
-                    let mut run: Vec<Point<Pixels>> = Vec::new();
+                    let mut prev: Option<(Point<Pixels>, f32)> = None;
                     let mut last_kept: Option<Point<Pixels>> = None;
-                    let flush = |batch: &mut PathBuilder, run: &mut Vec<Point<Pixels>>, any: &mut bool| {
-                        if run.len() >= 2 {
-                            batch.move_to(run[0]);
-                            for p in &run[1..] {
-                                batch.line_to(*p);
-                            }
-                            *any = true;
-                        }
-                        run.clear();
-                    };
                     for p in strip {
                         match proj.project(*p) {
                             Some(sp) => {
@@ -794,18 +796,29 @@ pub fn globe_overlay(
                                         dx * dx + dy * dy >= 1.44
                                     }
                                 };
-                                if far_enough {
-                                    run.push(sp);
-                                    last_kept = Some(sp);
+                                if !far_enough {
+                                    continue;
                                 }
+                                let f = proj.limb_fade(*p);
+                                if let Some((lp, lf)) = prev {
+                                    let fm = (lf + f) * 0.5;
+                                    if fm >= 0.92 {
+                                        batch.move_to(lp);
+                                        batch.line_to(sp);
+                                        any = true;
+                                    } else {
+                                        rim.push((lp, sp, fm));
+                                    }
+                                }
+                                prev = Some((sp, f));
+                                last_kept = Some(sp);
                             }
                             None => {
-                                flush(&mut batch, &mut run, &mut any);
+                                prev = None;
                                 last_kept = None;
                             }
                         }
                     }
-                    flush(&mut batch, &mut run, &mut any);
                 }
                 if any
                     && let Ok(path) = batch.build()
@@ -813,6 +826,16 @@ pub fn globe_overlay(
                     let mut col: gpui::Hsla = rgb(color).into();
                     col.a = alpha;
                     window.paint_path(path, col);
+                }
+                for (a, b, fm) in rim {
+                    let mut pb = PathBuilder::stroke(width);
+                    pb.move_to(a);
+                    pb.line_to(b);
+                    if let Ok(path) = pb.build() {
+                        let mut col: gpui::Hsla = rgb(color).into();
+                        col.a = alpha * fm.clamp(0.0, 1.0);
+                        window.paint_path(path, col);
+                    }
                 }
             }
 
@@ -826,10 +849,15 @@ pub fn globe_overlay(
                 let proj_pts: Vec<Option<Point<Pixels>>> =
                     pts.iter().map(|p| proj.project(*p)).collect();
                 let n = proj_pts.len();
-                let paint_seg = |window: &mut gpui::Window, a: Point<Pixels>, b: Point<Pixels>, t0: f32, t1: f32| {
+                let paint_seg = |window: &mut gpui::Window,
+                                 a: Point<Pixels>,
+                                 b: Point<Pixels>,
+                                 t0: f32,
+                                 t1: f32,
+                                 limb: f32| {
                     let tm = (t0 + t1) * 0.5;
                     let edge = tm.min(1.0 - tm);
-                    let taper = (edge / 0.18).clamp(0.0, 1.0);
+                    let taper = (edge / 0.18).clamp(0.0, 1.0) * limb;
                     let core_w = px(0.6 + 1.6 * taper);
                     let glow_w = px(1.5 + 4.0 * taper);
                     for (w, alpha) in [(glow_w, 0.16f32), (core_w, 0.85f32)] {
@@ -845,12 +873,15 @@ pub fn globe_overlay(
                 };
                 for i in 0..n.saturating_sub(1) {
                     if let (Some(a), Some(b)) = (proj_pts[i], proj_pts[i + 1]) {
+                        let limb = proj
+                            .limb_fade(pts[i].add(pts[i + 1]).scale(0.5));
                         paint_seg(
                             window,
                             a,
                             b,
                             i as f32 / (n - 1) as f32,
                             (i + 1) as f32 / (n - 1) as f32,
+                            limb,
                         );
                     }
                 }

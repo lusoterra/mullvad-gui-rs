@@ -2,8 +2,11 @@
 //! coastlines/country borders, the panel-bounds capture canvas and the
 //! connecting spinner.
 
+use std::sync::Arc;
+
 use gpui::{
-    Canvas, PathBuilder, Pixels, Point, Styled, WeakEntity, canvas, point, px, rgb,
+    Bounds, Canvas, Corners, PathBuilder, Pixels, Point, RenderImage, Styled, WeakEntity,
+    canvas, point, px, rgb,
 };
 
 use crate::app::MullvadApp;
@@ -317,20 +320,41 @@ pub fn country_borders() -> &'static [Vec<crate::globe::Vec3>] {
     })
 }
 
-/// Invisible full-size canvas whose only job is reporting its bounds
-/// (used to know where the connection panel sits, for hover/click
-/// routing on the map underneath it).
-pub fn bounds_canvas(bounds_out: WeakEntity<MullvadApp>) -> Canvas<()> {
+/// A canvas filling the connection panel. Its prepaint callback gets
+/// the panel's bounds for *this* frame, computes/selects the matching
+/// blurred globe image through the app, reports the bounds for
+/// hover/click routing, and its paint callback draws that blur at
+/// exactly those bounds - as the panel's first child, underneath the
+/// translucent card background and content.
+///
+/// This removes the old one-frame mismatch: previously the blur image
+/// was built during render from `panel_bounds` captured by a canvas
+/// in the *previous* frame, while the card was laid out at the new
+/// size in the current frame, so during expand/collapse/drag the blur
+/// visibly lagged and detached from the card.
+pub fn panel_backdrop_canvas(
+    frame: Arc<RenderImage>,
+    dev_w: u32,
+    dev_h: u32,
+    map_bounds: Bounds<Pixels>,
+    app: WeakEntity<MullvadApp>,
+) -> Canvas<Option<Arc<RenderImage>>> {
     canvas(
         move |bounds, _window, cx| {
-            let _ = bounds_out.update(cx, |this, cx| {
-                if this.panel_bounds != Some(bounds) {
-                    this.panel_bounds = Some(bounds);
-                    cx.notify();
-                }
+            let mut img = None;
+            let _ = app.update(cx, |this, _cx| {
+                this.panel_bounds = Some(bounds);
+                img = this.panel_blur(&frame, dev_w, dev_h, bounds, map_bounds);
             });
+            img.map(|(img, _rect)| img)
         },
-        |_, _, _, _| {},
+        |bounds, img, window, _cx| {
+            if let Some(img) = img {
+                let radii = Corners::all(px(12.));
+                let _ =
+                    window.paint_image(bounds, bounds, radii, img, 0, false);
+            }
+        },
     )
     .w_full()
     .h_full()

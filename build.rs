@@ -386,11 +386,21 @@ fn rasterize_logo(manifest_dir: &PathBuf, out_dir: &PathBuf) {
     let svg = std::fs::read(&svg_path).expect("read logo-icon.svg");
     let tree = resvg::usvg::Tree::from_data(&svg, &resvg::usvg::Options::default())
         .expect("parse logo-icon.svg");
-    let size = 512u32;
+    // 1024px target, and zoom the artwork in: in the source SVG the
+    // mole occupies only the middle ~45% of the disc, so at header
+    // sizes (44px) it rendered as a tiny soft blob. Scale 1.9x about
+    // the disc centre (126,126 in viewBox units) so the mole fills
+    // the disc like the official client's header icon.
+    let size = 1024u32;
     let mut pixmap = resvg::tiny_skia::Pixmap::new(size, size).expect("logo pixmap");
-    let ts = tree.size();
-    let scale = size as f32 / ts.width().max(ts.height());
-    let transform = resvg::tiny_skia::Transform::from_scale(scale, scale);
+    let view = tree.size();
+    let base = size as f32 / view.width().max(view.height());
+    let zoom = 1.9f32;
+    let s = base * zoom;
+    // centre of the artwork (126,126 of 252) -> centre of the pixmap
+    let tx = size as f32 * 0.5 - 126.0 * s;
+    let ty = size as f32 * 0.5 - 126.0 * s;
+    let transform = resvg::tiny_skia::Transform::from_row(s, 0.0, 0.0, s, tx, ty);
     resvg::render(&tree, transform, &mut pixmap.as_mut());
     let png = pixmap.encode_png().expect("encode logo png");
     std::fs::write(out_dir.join("logo-icon.png"), png).expect("write logo-icon.png");

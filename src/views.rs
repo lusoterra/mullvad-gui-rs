@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use gpui::{
     AnyElement, ClipboardItem, Context, Div, FontWeight, Hsla, InteractiveElement, IntoElement,
     MouseButton, ParentElement, Pixels, StatefulInteractiveElement, Styled,
-    StyledImage, div, img,
+    div, img,
     px, rgb, prelude::FluentBuilder,
 };
 use mullvad_types::constraints::Constraint;
@@ -106,10 +106,6 @@ impl MullvadApp {
             Screen::MultihopSettings => self.multihop_settings_view(cx),
             Screen::DaitaSettings => self.daita_settings_view(cx),
             Screen::AntiCensorship => self.anti_censorship_view(cx),
-            Screen::WireguardPort => self.port_picker_view(cx, "WireGuard port"),
-            Screen::Udp2Tcp => self.port_picker_view(cx, "UDP over TCP"),
-            Screen::Shadowsocks => self.port_picker_view(cx, "Shadowsocks"),
-            Screen::Lwo => self.port_picker_view(cx, "Lightweight WireGuard obfuscation"),
             Screen::KillSwitch => self.kill_switch_view(cx),
             Screen::SplitTunneling => self.split_tunneling_view(cx),
             Screen::ApiAccessMethods => self.api_access_methods_view(cx),
@@ -889,10 +885,7 @@ impl MullvadApp {
         // the panel itself (or was clicked open and held). Hovering
         // the map shrinks to the strip; leaving the window keeps the
         // last state instead of springing back open.
-        let minimized = !self.map_left_window
-            && self.map_hover
-            && !self.panel_hold
-            && !self.panel_hover;
+        let minimized = self.map_hover && !self.panel_pinned;
         let mut panel_children: Vec<AnyElement> = vec![];
         if minimized {
             // Thin strip while hovering the map: status + location +
@@ -927,7 +920,7 @@ impl MullvadApp {
                     .on_mouse_up(
                         MouseButton::Left,
                         cx.listener(|this, _, _, cx| {
-                            this.panel_hold = true;
+                            this.panel_pinned = true;
                             cx.notify();
                         }),
                     )
@@ -966,7 +959,7 @@ impl MullvadApp {
                             .cursor_pointer()
                             .child(
                                 icon(
-                                    if self.features_expanded {
+                                    if self.panel_details_open {
                                         "icon-chevron-down"
                                     } else {
                                         "icon-chevron-up"
@@ -978,7 +971,7 @@ impl MullvadApp {
                             .on_mouse_up(
                                 MouseButton::Left,
                                 cx.listener(|this, _, _, cx| {
-                                    this.features_expanded = !this.features_expanded;
+                                    this.panel_details_open = !this.panel_details_open;
                                     cx.notify();
                                 }),
                             ),
@@ -1028,7 +1021,7 @@ impl MullvadApp {
                     let inner_w = 16.0 * 2.0; // panel padding
                     let avail = f32::from(bounds.size.width) - 32.0 - inner_w;
                     let mut pill_row: Vec<AnyElement> = Vec::new();
-                    if self.features_expanded {
+                    if self.panel_details_open {
                         for (ind, label) in indicators.iter().zip(labels.iter()) {
                             let target = feature_target(ind);
                             pill_row.push(pill(
@@ -1082,7 +1075,7 @@ impl MullvadApp {
                                 "pill-more",
                                 &more_label(total - fit),
                                 Some(handler(|this, _, cx| {
-                                    this.features_expanded = true;
+                                    this.panel_details_open = true;
                                     cx.notify();
                                 })),
                             ));
@@ -1090,12 +1083,12 @@ impl MullvadApp {
                     }
                     let _ = avail;
                     let mut row = div().flex().gap(px(6.)).overflow_hidden();
-                    if self.features_expanded {
+                    if self.panel_details_open {
                         row = row.flex_wrap();
                     }
                     panel_children.push(row.children(pill_row).into_any_element());
                 }
-                if self.features_expanded
+                if self.panel_details_open
                     && let Some(t) = &ts
                 {
                     let mut det: Vec<AnyElement> = vec![
@@ -1320,7 +1313,7 @@ impl MullvadApp {
         // software-blurred copy of the globe (the backdrop-filter the
         // Electron panel gets from Chromium).
         let panel_bg: Hsla = rgb(0x101823).into();
-        let panel_alpha = if self.features_expanded { 0.62 } else { 0.45 };
+        let panel_alpha = if self.panel_details_open { 0.62 } else { 0.45 };
         let panel = div()
             .absolute()
             .left(px(16.))
@@ -1330,6 +1323,18 @@ impl MullvadApp {
             .border_1()
             .border_color(a(WHITE, 0.08))
             .bg(panel_bg.alpha(panel_alpha))
+            // Clicking the full panel again releases the pin (when the
+            // cursor is over the map the panel shrinks back to the
+            // strip).
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.panel_pinned {
+                        this.panel_pinned = false;
+                        cx.notify();
+                    }
+                }),
+            )
             .px(px(16.))
             .py(px(14.))
             .max_h(px(f32::from(bounds.size.height) - 32.))
@@ -1340,38 +1345,15 @@ impl MullvadApp {
                 div()
                     .absolute()
                     .inset_0()
-                    .child(crate::map::bounds_canvas(cx.entity().downgrade())),
+                    .child(crate::map::panel_backdrop_canvas(
+                        frame.clone(),
+                        dev_w,
+                        dev_h,
+                        bounds,
+                        cx.entity().downgrade(),
+                    )),
             )
             .children(panel_children);
-
-        let blur_el = self
-            .panel_blur(&frame, dev_w, dev_h)
-            .map(|(bimg, (bx, by, bw, bh))| {
-                // Clamp the draw rect into the map area in whole
-                // pixels: an overflowed rect got clipped by the
-                // overflow_hidden map container at a fractional
-                // offset, detaching the blur from the card edge.
-                let (bw2, bh2, bx2, by2) = {
-                    let avail_w = f32::from(bounds.size.width);
-                    let avail_h = f32::from(bounds.size.height);
-                    let bw2 = bw.min((avail_w - bx).max(1.0));
-                    let bh2 = bh.min((avail_h - by).max(1.0));
-                    (bw2, bh2, bx.min(avail_w - bw2), by.min(avail_h - bh2))
-                };
-                div()
-                    .absolute()
-                    .left(px(bx2))
-                    .top(px(by2))
-                    .w(px(bw2))
-                    .h(px(bh2))
-                    .child(
-                        img(bimg)
-                            .w_full()
-                            .h_full()
-                            .object_fit(gpui::ObjectFit::Fill),
-                    )
-                    .into_any_element()
-            });
 
         // City-name tooltip for the hovered marker.
         let tooltip_el = self.hover_tooltip.clone().map(|(label, sp)| {
@@ -1412,10 +1394,6 @@ impl MullvadApp {
             map_area
         };
 
-        let map_area = match blur_el {
-            Some(b) => map_area.child(b),
-            None => map_area,
-        };
         let map_area = map_area.child(panel);
         let map_area = match tooltip_el {
             Some(t) => map_area.child(t),
@@ -2116,6 +2094,43 @@ impl MullvadApp {
                             }),
                         )
                         .into_any_element()];
+                    {
+                        let city_key = format!("{}/{}", country.code, city.code);
+                        let city_expanded =
+                            query || self.expanded_city.as_deref() == Some(city_key.as_str());
+                        let city_key_c = city_key.clone();
+                        crow.push(
+                            div()
+                                .id(sid(&format!("loc-expand-city-{city_key}")))
+                                .cursor_pointer()
+                                .child(
+                                    icon(
+                                        if city_expanded {
+                                            "icon-chevron-up"
+                                        } else {
+                                            "icon-chevron-down"
+                                        },
+                                        px(20.),
+                                    )
+                                    .text_color(text_secondary()),
+                                )
+                                .on_mouse_up(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.expanded_city =
+                                            if this.expanded_city.as_deref()
+                                                == Some(city_key_c.as_str())
+                                            {
+                                                None
+                                            } else {
+                                                Some(city_key_c.clone())
+                                            };
+                                        cx.notify();
+                                    }),
+                                )
+                                .into_any_element(),
+                        );
+                    }
                     if let Some(list_id) = editing_list {
                         let geo = GeographicLocationConstraint::City(
                             country.code.clone(),
@@ -2171,7 +2186,13 @@ impl MullvadApp {
                             .into_any_element(),
                     );
                     // Servers in this city (pickable, official parity).
-                    for relay in &city.relays {
+                    // Only shown when the city is expanded (or while
+                    // searching): country -> cities -> servers, one
+                    // level per dropdown like the official client.
+                    let city_key2 = format!("{}/{}", country.code, city.code);
+                    let show_servers = query
+                        || self.expanded_city.as_deref() == Some(city_key2.as_str());
+                    for relay in if show_servers { &city.relays } else { &[][..] } {
                         let host_loc = LocationConstraint::Location(
                             GeographicLocationConstraint::Hostname(
                                 country.code.clone(),

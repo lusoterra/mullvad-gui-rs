@@ -52,10 +52,6 @@ pub enum Screen {
     MultihopSettings,
     DaitaSettings,
     AntiCensorship,
-    WireguardPort,
-    Udp2Tcp,
-    Shadowsocks,
-    Lwo,
     KillSwitch,
     SplitTunneling,
     ApiAccessMethods,
@@ -88,10 +84,6 @@ impl Screen {
             | Screen::MultihopSettings
             | Screen::DaitaSettings
             | Screen::AntiCensorship
-            | Screen::WireguardPort
-            | Screen::Udp2Tcp
-            | Screen::Shadowsocks
-            | Screen::Lwo
             | Screen::KillSwitch
             | Screen::SplitTunneling
             | Screen::ApiAccessMethods
@@ -123,10 +115,6 @@ impl Screen {
             Screen::MultihopSettings => "Multihop",
             Screen::DaitaSettings => "DAITA",
             Screen::AntiCensorship => "Anti-censorship",
-            Screen::WireguardPort => "WireGuard port",
-            Screen::Udp2Tcp => "UDP over TCP",
-            Screen::Shadowsocks => "Shadowsocks",
-            Screen::Lwo => "Lightweight WireGuard obfuscation",
             Screen::KillSwitch => "Kill switch",
             Screen::SplitTunneling => "Split tunneling",
             Screen::ApiAccessMethods => "API access methods",
@@ -251,15 +239,17 @@ pub struct MullvadApp {
     /// return flight triggers 10s after this.
     pub last_map_use: Instant,
     /// Cursor is over the map (but not the panel): panel minimizes to a
-    /// strip while true, unless panel_hold was clicked.
+    /// strip while true, unless the panel was clicked/pinned open.
     pub map_hover: bool,
-    pub panel_hold: bool,
-    /// Cursor rests on the connection panel itself: keep it expanded
-    /// even though the map is being hovered.
-    pub panel_hover: bool,
-    /// Map-area bounds left the window (cursor outside): panel state
-    /// stays as it was instead of springing back to expanded.
-    pub map_left_window: bool,
+    /// Cursor rests on the connection panel itself. The panel has two
+    /// independent states: strip (hovering the globe) and full info.
+    /// `panel_pinned` is set by clicking the strip and cleared only by
+    /// clicking the full panel again.
+    pub panel_pinned: bool,
+    /// Full connection-details height, toggled by the chevron. This is
+    /// independent of strip/full panel state and does not change just
+    /// because the pointer enters or leaves the panel.
+    pub panel_details_open: bool,
     pub panel_bounds: Option<Bounds<Pixels>>,
 
     /// City lat/lon currently under the cursor (marker grows + pointer
@@ -272,9 +262,14 @@ pub struct MullvadApp {
     /// events while the relay list is loaded), for the origin tooltip.
     pub offline_label: Option<String>,
     pub ticker_started: bool,
-    pub features_expanded: bool,
     /// DAITA information carousel slide (0/1).
     pub daita_slide: u8,
+    /// WireGuard key rotation dropdown expanded.
+    pub wg_rotation_open: bool,
+    /// Anti-censorship port-picker dropdown expanded (per method key).
+    pub obf_port_open: Option<String>,
+    /// Expanded city in Select location ("cc/ci").
+    pub expanded_city: Option<String>,
     /// Smooth-scroll goal for the page container (None = at rest). The
     /// render loop damps `self.scroll` toward it every frame, like the
     /// map camera's goal smoothing.
@@ -418,16 +413,17 @@ impl MullvadApp {
             window_scale: 1.0,
             last_map_use: Instant::now(),
             map_hover: false,
-            panel_hold: false,
-            panel_hover: false,
-            map_left_window: false,
+            panel_pinned: false,
+            panel_details_open: false,
             panel_bounds: None,
             hover_city: None,
             hover_tooltip: None,
             offline_label: None,
             ticker_started: false,
-            features_expanded: false,
             daita_slide: 0,
+            wg_rotation_open: false,
+            obf_port_open: None,
+            expanded_city: None,
             smooth_scroll_target: None,
             smooth_scroll_last: Instant::now(),
             nav_serial: 0,
@@ -851,16 +847,15 @@ impl MullvadApp {
         frame: &std::sync::Arc<gpui::RenderImage>,
         dev_w: u32,
         dev_h: u32,
+        panel: Bounds<Pixels>,
+        map_bounds: Bounds<Pixels>,
     ) -> Option<(std::sync::Arc<gpui::RenderImage>, (f32, f32, f32, f32))> {
-        let map = self.map_bounds?;
-        let panel = self.panel_bounds?;
-        // Integer-quantized rect: blur content and draw rect must move
-        // in lockstep in whole pixels, otherwise the fractional draw
-        // offset smears the blur against the card (the "separate
-        // things" lag look) and the 0.5px key quantization churned
-        // recomputes mid-animation.
-        let x = (f32::from(panel.left() - map.left()).max(0.0)).round();
-        let y = (f32::from(panel.top() - map.top()).max(0.0)).round();
+        // Integer-quantize the rect in map-local coordinates. The
+        // caller paints this image from the bounds measured in the
+        // same prepaint pass (see map::panel_backdrop_canvas), so the
+        // blur and card cannot disagree by a frame.
+        let x = (f32::from(panel.left() - map_bounds.left()).max(0.0)).round();
+        let y = (f32::from(panel.top() - map_bounds.top()).max(0.0)).round();
         let w = f32::from(panel.size.width).round();
         let h = f32::from(panel.size.height).round();
         if w < 8.0 || h < 8.0 {
@@ -875,13 +870,12 @@ impl MullvadApp {
             return Some((img.clone(), (x, y, w, h)));
         }
         let bytes = frame.as_bytes(0)?;
-        let sx = dev_w as f32 / f32::from(map.size.width);
-        let sy = dev_h as f32 / f32::from(map.size.height);
+        let sx = dev_w as f32 / f32::from(map_bounds.size.width);
+        let sy = dev_h as f32 / f32::from(map_bounds.size.height);
         let dx = (x * sx).floor().max(0.0) as u32;
         let dy = (y * sy).floor().max(0.0) as u32;
         let dw = ((w * sx).ceil() as u32).min(dev_w.saturating_sub(dx)).max(8);
         let dh = ((h * sy).ceil() as u32).min(dev_h.saturating_sub(dy)).max(8);
-        // 12 logical px panel corner radius, at the 1/8 small resolution.
         let radius = (12.0 * sx / 8.0).max(1.5);
         let (bw, bh, bgra) =
             crate::globe::blur_region_bgra(bytes, dev_w, dev_h, dx, dy, dw, dh, radius)?;
@@ -1161,26 +1155,8 @@ impl MullvadApp {
         }
         let on_panel = contains(self.panel_bounds);
         let hover = in_map && !on_panel;
-        let mut panel_changed = false;
-        if on_panel != self.panel_hover {
-            self.panel_hover = on_panel;
-            panel_changed = true;
-        }
         if hover != self.map_hover {
             self.map_hover = hover;
-            panel_changed = true;
-        }
-        if !in_map && !self.map_left_window {
-            // Cursor left the map/window: freeze the panel as it is.
-            // (panel_hold persists across this - only a strip click
-            // or a map-hover entry clears it.)
-            self.map_left_window = true;
-            panel_changed = true;
-        } else if in_map && self.map_left_window {
-            self.map_left_window = false;
-            panel_changed = true;
-        }
-        if panel_changed {
             cx.notify();
         }
         // Marker hover (not while dragging): grow the dot under the
