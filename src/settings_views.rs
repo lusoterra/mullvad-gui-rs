@@ -6,7 +6,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::str::FromStr;
 
 use gpui::{
-    AnyElement, Context, Div, Hsla, InteractiveElement, IntoElement, MouseButton,
+    AnyElement, Context, Div, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton,
     ParentElement,
     Styled, div, img, linear_color_stop, linear_gradient, prelude::FluentBuilder, px, rgb,
 };
@@ -1691,6 +1691,33 @@ impl MullvadApp {
 
     // ---------- API access methods ----------
 
+    fn api_pill(
+        &self,
+        cx: &mut Context<Self>,
+        id: &str,
+        label: &str,
+        bg: u32,
+        on_click: Handler,
+    ) -> AnyElement {
+        div()
+            .id(sid(id))
+            .px(px(12.))
+            .py(px(5.))
+            .rounded_full()
+            .bg(rgb(bg))
+            .text_size(px(13.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(rgb(WHITE))
+            .cursor_pointer()
+            .hover(|s| s.opacity(0.85))
+            .child(label.to_string())
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(move |this, _, w, cx| on_click(this, w, cx)),
+            )
+            .into_any_element()
+    }
+
     pub fn api_access_methods_view(&mut self, cx: &mut Context<Self>) -> Div {
         let mut children: Vec<AnyElement> = Vec::new();
         children.extend(self.with_banner(Vec::new()));
@@ -1710,7 +1737,10 @@ impl MullvadApp {
             children.push(small_text("Loading API access methods…").into_any_element());
         }
         let current_id = self.current_api_method_id;
-        for method in self.api_methods.clone() {
+        for (idx, method) in self.api_methods.clone().into_iter().enumerate() {
+            if idx > 0 {
+                children.push(div().h(px(10.)).into_any_element());
+            }
             let is_current = current_id == Some(method.get_id());
             let is_custom = method.as_custom().is_some();
             let kind_label = match method.as_custom() {
@@ -1722,132 +1752,104 @@ impl MullvadApp {
                 Some(CustomProxy::Socks5Remote(_)) => "SOCKS5 (remote)".into(),
                 Some(CustomProxy::Shadowsocks(_)) => "Shadowsocks".into(),
             };
-            children.push(
-                div()
-                    .w_full()
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.))
-                    .py(px(10.))
-                    .px(px(16.))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .text_size(px(15.))
-                                    .text_color(rgb(WHITE))
-                                    .child(method.name.clone()),
-                            )
-                            .child(if is_current {
-                                div()
-                                    .px(px(8.))
-                                    .py(px(2.))
-                                    .rounded(px(4.))
-                                    .bg(rgb(GREEN_40))
-                                    .text_size(px(12.))
-                                    .text_color(rgb(WHITE))
-                                    .child(self.tr("In use"))
-                            } else {
-                                div()
-                                    .text_size(px(12.))
-                                    .text_color(text_secondary())
-                                    .child(kind_label.clone())
-                            }),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .gap(px(14.))
-                            .text_size(px(13.))
-                            .text_color(rgb(CHALK))
-                            .children({
-                                let mut btns: Vec<AnyElement> = Vec::new();
-                                let mid = method.get_id();
-                                if !is_current {
-                                    btns.push(
-                                        div()
-                                            .id(sid(&format!("api-use-{mid}")))
-                                            .cursor_pointer()
-                                            .text_color(rgb(CHALK))
-                                            .child(self.tr("Use"))
-                                            .on_mouse_up(
-                                                MouseButton::Left,
-                                                cx.listener(move |this, _, _, cx| {
-                                                    this.current_api_method_id = Some(mid);
-                                                    this.send(DaemonCmd::SetAccessMethod(mid));
-                                                    cx.notify();
-                                                }),
-                                            )
-                                            .into_any_element(),
-                                    );
-                                }
-                                let mid2 = method.get_id();
-                                btns.push(
-                                    div()
-                                        .id(sid(&format!("api-test-{mid2}")))
-                                        .cursor_pointer()
-                                        .text_color(rgb(CHALK))
-                                        .child(self.tr("Test"))
-                                        .on_mouse_up(
-                                            MouseButton::Left,
-                                            cx.listener(move |this, _, _, cx| {
-                                                this.api_test_result = Some("Testing…".into());
-                                                this.send(DaemonCmd::TestAccessMethod(mid2));
-                                                cx.notify();
-                                            }),
-                                        )
-                                        .into_any_element(),
-                                );
-                                if is_custom {
-                                    let mid3 = method.get_id();
-                                    let m_clone = method.clone();
-                                    btns.push(
-                                        div()
-                                            .id(sid(&format!("api-edit-{mid3}")))
-                                            .cursor_pointer()
-                                            .text_color(rgb(CHALK))
-                                            .child(self.tr("Edit"))
-                                            .on_mouse_up(
-                                                MouseButton::Left,
-                                                cx.listener(move |this, _, _, cx| {
-                                                    this.editing_api_method_id = Some(mid3);
-                                                    this.prefill_api_edit(&m_clone, cx);
-                                                    this.navigate(Screen::EditApiAccessMethod, cx);
-                                                }),
-                                            )
-                                            .into_any_element(),
-                                    );
-                                    let mid4 = method.get_id();
-                                    btns.push(
-                                        div()
-                                            .id(sid(&format!("api-del-{mid4}")))
-                                            .cursor_pointer()
-                                            .text_color(rgb(RED))
-                                            .child(self.tr("Delete"))
-                                            .on_mouse_up(
-                                                MouseButton::Left,
-                                                cx.listener(move |this, _, _, cx| {
-                                                    this.send(DaemonCmd::RemoveAccessMethod(mid4));
-                                                    this.send(DaemonCmd::FetchAccessMethods);
-                                                    cx.notify();
-                                                }),
-                                            )
-                                            .into_any_element(),
-                                    );
-                                }
-                                btns
-                            }),
-                    )
-                    .into_any_element(),
-            );
-            children.push(divider().into_any_element());
+            let mid = method.get_id();
+            let mut actions: Vec<AnyElement> = Vec::new();
+            if !is_current {
+                actions.push(self.api_pill(
+                    cx,
+                    &format!("api-use-{mid}"),
+                    &self.tr("Use"),
+                    GREEN_80,
+                    handler(move |this, _, cx| {
+                        this.current_api_method_id = Some(mid);
+                        this.send(DaemonCmd::SetAccessMethod(mid));
+                        cx.notify();
+                    }),
+                ));
+            }
+            actions.push(self.api_pill(
+                cx,
+                &format!("api-test-{mid}"),
+                &self.tr("Test"),
+                BLUE_40,
+                handler(move |this, _, cx| {
+                    this.api_test_result = Some("Testing…".into());
+                    this.send(DaemonCmd::TestAccessMethod(mid));
+                    cx.notify();
+                }),
+            ));
+            if is_custom {
+                let m_clone = method.clone();
+                actions.push(self.api_pill(
+                    cx,
+                    &format!("api-edit-{mid}"),
+                    &self.tr("Edit"),
+                    BLUE_40,
+                    handler(move |this, _, cx| {
+                        this.editing_api_method_id = Some(mid);
+                        this.prefill_api_edit(&m_clone, cx);
+                        this.navigate(Screen::EditApiAccessMethod, cx);
+                    }),
+                ));
+                actions.push(self.api_pill(
+                    cx,
+                    &format!("api-del-{mid}"),
+                    &self.tr("Delete"),
+                    RED_80,
+                    handler(move |this, _, cx| {
+                        this.send(DaemonCmd::RemoveAccessMethod(mid));
+                        this.send(DaemonCmd::FetchAccessMethods);
+                        cx.notify();
+                    }),
+                ));
+            }
+            let mut card = div()
+                .w_full()
+                .rounded(px(8.))
+                .bg(rgb(BLUE_20))
+                .px(px(14.))
+                .py(px(12.))
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .truncate()
+                                .text_size(px(15.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(WHITE))
+                                .child(method.name.clone()),
+                        )
+                        .child(if is_current {
+                            div()
+                                .px(px(8.))
+                                .py(px(2.))
+                                .rounded_full()
+                                .bg(rgb(GREEN))
+                                .text_size(px(11.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(WHITE))
+                                .child(self.tr("In use"))
+                                .into_any_element()
+                        } else {
+                            div().into_any_element()
+                        }),
+                );
+            if kind_label != method.name {
+                card = card.child(small_text(kind_label));
+            }
+            card = card.child(div().flex().flex_row().gap(px(8.)).children(actions));
+            children.push(card.into_any_element());
         }
-        children.push(div().h(px(10.)).into_any_element());
+        children.push(div().h(px(14.)).into_any_element());
         if self.api_methods.iter().any(|m| m.as_custom().is_some()) {
             children.push(
                 button(
