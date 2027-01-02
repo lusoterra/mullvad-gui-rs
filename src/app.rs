@@ -127,6 +127,15 @@ impl Screen {
     }
 }
 
+/// Connection panel height: Strip (thin, while hovering the globe),
+/// Middle (default, while hovering the panel), Full (clicked open).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PanelLevel {
+    Strip,
+    Middle,
+    Full,
+}
+
 pub struct MullvadApp {
     pub cmd_tx: CmdTx,
     pub tray_tx: Option<tokio::sync::mpsc::UnboundedSender<TrayState>>,
@@ -241,15 +250,13 @@ pub struct MullvadApp {
     /// Cursor is over the map (but not the panel): panel minimizes to a
     /// strip while true, unless the panel was clicked/pinned open.
     pub map_hover: bool,
-    /// Cursor rests on the connection panel itself. The panel has two
-    /// independent states: strip (hovering the globe) and full info.
-    /// `panel_pinned` is set by clicking the strip and cleared only by
-    /// clicking the full panel again.
-    pub panel_pinned: bool,
-    /// Full connection-details height, toggled by the chevron. This is
-    /// independent of strip/full panel state and does not change just
-    /// because the pointer enters or leaves the panel.
-    pub panel_details_open: bool,
+    /// Panel height level, driven by hover/clicks on the panel itself:
+    /// Strip (hovering the globe) -> Middle (hovering the panel) ->
+    /// Full (clicked; stays full until clicked at middle). Leaving the
+    /// window never changes the level by itself.
+    pub panel_level: PanelLevel,
+    /// Cursor currently rests on the panel.
+    pub panel_hover: bool,
     pub panel_bounds: Option<Bounds<Pixels>>,
 
     /// City lat/lon currently under the cursor (marker grows + pointer
@@ -258,6 +265,11 @@ pub struct MullvadApp {
     /// Tooltip for the marker under the cursor: (label, screen point in
     /// map-area coordinates).
     pub hover_tooltip: Option<(String, gpui::Point<Pixels>)>,
+    /// Marker lat/lon whose tooltip is pinned to it during a drag:
+    /// the tooltip follows the marker as the globe moves under it
+    /// instead of disappearing when the drag takes the marker away
+    /// from the (now stationary) cursor.
+    pub tooltip_pin: Option<(f64, f64)>,
     /// GeoIP label of the user's real location (set from disconnect
     /// events while the relay list is loaded), for the origin tooltip.
     pub offline_label: Option<String>,
@@ -415,11 +427,12 @@ impl MullvadApp {
             window_scale: 1.0,
             last_map_use: Instant::now(),
             map_hover: false,
-            panel_pinned: false,
-            panel_details_open: false,
+            panel_level: PanelLevel::Middle,
+            panel_hover: false,
             panel_bounds: None,
             hover_city: None,
             hover_tooltip: None,
+            tooltip_pin: None,
             offline_label: None,
             ticker_started: false,
             daita_slide: 0,
@@ -1136,6 +1149,11 @@ impl MullvadApp {
 
     pub fn on_map_drag_start(&mut self, ev: &MouseDownEvent, cx: &mut Context<Self>) {
         self.touch_map();
+        // Pin the tooltip to the hovered marker so it tracks the
+        // marker while the globe is dragged (see on_map_mouse_move).
+        if let Some((la, lo)) = self.hover_city {
+            self.tooltip_pin = Some((la, lo));
+        }
         if self.panel_bounds.is_some_and(|b| {
             ev.position.x >= b.left()
                 && ev.position.x < b.right()
@@ -1170,19 +1188,54 @@ impl MullvadApp {
             self.touch_map();
         }
         let on_panel = contains(self.panel_bounds);
-        let hover = in_map && !on_panel;
-        if hover != self.map_hover {
-            self.map_hover = hover;
+        // Panel level state machine (hover the panel -> Middle, hover
+        // the globe -> Strip, click toggles Full). Leaving the window
+        // (in_map == false) never changes the level.
+        let hover_globe = in_map && !on_panel;
+        let mut panel_changed = false;
+        if on_panel != self.panel_hover {
+            self.panel_hover = on_panel;
+            panel_changed = true;
+        }
+        match self.panel_level {
+            PanelLevel::Middle if hover_globe => {
+                self.panel_level = PanelLevel::Strip;
+                panel_changed = true;
+            }
+            PanelLevel::Strip if on_panel => {
+                self.panel_level = PanelLevel::Middle;
+                panel_changed = true;
+            }
+            _ => {}
+        }
+        self.map_hover = hover_globe;
+        if panel_changed {
             cx.notify();
         }
-        // Marker hover (not while dragging): grow the dot under the
-        // cursor, show a pointer, and keep a city-name tooltip ready.
-        if self.map_drag.is_none() {
-            let found = if in_map && !contains(self.panel_bounds) {
-                self.nearest_marker(ev.position)
-            } else {
-                None
-            };
+        // Tooltip follows the pinned marker during a drag: recompute
+        // its screen position from the (moving) camera each move.
+        if self.map_drag.is_some() {
+            if let Some(pin) = self.tooltip_pin {
+                if let Some(tip) = self.tooltip_for_pin(pin) {
+                    if self.hover_tooltip.as_ref() != Some(&tip) {
+                        self.hover_tooltip = Some(tip);
+                        cx.notify();
+                    }
+                }
+            }
+            self.on_map_drag_move(ev, cx);
+            // Camera moved: the pinned marker's projection changed.
+            if let Some(pin) = self.tooltip_pin
+                && let Some(tip) = self.tooltip_for_pin(pin)
+                && self.hover_tooltip.as_ref() != Some(&tip)
+            {
+                self.hover_tooltip = Some(tip);
+                cx.notify();
+            }
+            return;
+        }
+        if in_map && !contains(self.panel_bounds) {
+            let found = self.nearest_marker(ev.position);
             let city = found.as_ref().map(|(la, lo, ..)| (*la, *lo));
             let tip = found
                 .as_ref()
@@ -1192,8 +1245,57 @@ impl MullvadApp {
                 self.hover_tooltip = tip;
                 cx.notify();
             }
+        } else if self.hover_city.is_some() || self.hover_tooltip.is_some() {
+            self.hover_city = None;
+            self.hover_tooltip = None;
+            cx.notify();
         }
-        self.on_map_drag_move(ev, cx);
+    }
+
+    /// Tooltip (label + map-local screen point) for a pinned marker
+    /// lat/lon under the current camera, if it is still on the cap.
+    fn tooltip_for_pin(
+        &self,
+        pin: (f64, f64),
+    ) -> Option<(String, gpui::Point<Pixels>)> {
+        let bounds = self.map_bounds?;
+        let (clat, clon, zoom) = self.effective_camera();
+        let cam = crate::globe::GlobeCamera {
+            center_lat: clat,
+            center_lon: clon,
+            dist: crate::globe::dist_for_zoom(zoom),
+        };
+        let p = cam.project_lat_lon(pin.0, pin.1, bounds, crate::map::CENTER_Y_FRAC)?;
+        let label = if self.origin_marker_pos() == Some(pin) {
+            self.offline_label
+                .clone()
+                .unwrap_or_else(|| self.tr("Your location"))
+        } else {
+            // Relay city label from the relay list.
+            let mut found = None;
+            if let Some(list) = &self.relay_list {
+                for country in &list.countries {
+                    for city in &country.cities {
+                        if city.latitude == pin.0 && city.longitude == pin.1 {
+                            found = Some(format!(
+                                "{}, {}",
+                                crate::i18n::translate_relay(
+                                    &self.effective_locale(),
+                                    &city.name
+                                ),
+                                self.country_name(&country.code)
+                            ));
+                            break;
+                        }
+                    }
+                    if found.is_some() {
+                        break;
+                    }
+                }
+            }
+            found?
+        };
+        Some((label, point(p.x - bounds.left(), p.y - bounds.top())))
     }
 
     pub fn on_map_drag_move(&mut self, ev: &MouseMoveEvent, cx: &mut Context<Self>) {
@@ -1239,6 +1341,7 @@ impl MullvadApp {
             return;
         }
         self.globe_last = None;
+        self.tooltip_pin = None;
         let Some((start, _, _)) = self.map_drag.take() else {
             return;
         };

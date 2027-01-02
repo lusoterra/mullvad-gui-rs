@@ -395,7 +395,7 @@ fn rasterize_logo(manifest_dir: &PathBuf, out_dir: &PathBuf) {
     let mut pixmap = resvg::tiny_skia::Pixmap::new(size, size).expect("logo pixmap");
     let view = tree.size();
     let base = size as f32 / view.width().max(view.height());
-    let zoom = 1.45f32;
+    let zoom = 1.0f32;
     let s = base * zoom;
     // centre of the artwork (126,126 of 252) -> centre of the pixmap
     let tx = size as f32 * 0.5 - 126.0 * s;

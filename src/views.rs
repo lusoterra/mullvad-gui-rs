@@ -15,7 +15,7 @@ use mullvad_types::relay_constraints::{
 };
 use mullvad_types::states::TunnelState;
 
-use crate::app::{MullvadApp, Screen};
+use crate::app::{MullvadApp, PanelLevel, Screen};
 use crate::components::*;
 use crate::daemon::DaemonCmd;
 use crate::map::{CityMarker, MarkerKind};
@@ -818,13 +818,10 @@ impl MullvadApp {
                         this.on_map_mouse_up(ev, cx);
                     }),
                 )
-                .on_mouse_up_out(
-                    MouseButton::Left,
-                    cx.listener(|this, _, _, _cx| {
-                        this.map_drag = None;
-                        this.globe_last = None;
-                    }),
-                )
+                // NOTE: no on_mouse_up_out drag cancel here - drags
+                // keep tracking at the window root (see render()) so
+                // the globe keeps moving when the cursor leaves the
+                // window mid-drag.
                 .child(div().absolute().inset_0().child(img(frame.clone()).w_full().h_full()))
                 .child(div().absolute().inset_0().child(crate::globe::globe_overlay(
                     markers,
@@ -891,11 +888,12 @@ impl MullvadApp {
             _ => String::new(),
         };
 
-        // Panel sizes: fully expanded only while the cursor rests on
-        // the panel itself (or was clicked open and held). Hovering
-        // the map shrinks to the strip; leaving the window keeps the
-        // last state instead of springing back open.
-        let minimized = self.map_hover && !self.panel_pinned;
+        // Panel levels: Strip while hovering the globe, Middle while
+        // hovering the panel, Full when clicked. Leaving the window
+        // never changes the level (see on_map_mouse_move).
+        let level = self.panel_level;
+        let minimized = level == PanelLevel::Strip;
+        let full = level == PanelLevel::Full;
         let mut panel_children: Vec<AnyElement> = vec![];
         if minimized {
             // Thin strip while hovering the map: status + location +
@@ -930,7 +928,7 @@ impl MullvadApp {
                     .on_mouse_up(
                         MouseButton::Left,
                         cx.listener(|this, _, _, cx| {
-                            this.panel_pinned = true;
+                            this.panel_level = PanelLevel::Middle;
                             cx.notify();
                         }),
                     )
@@ -969,7 +967,7 @@ impl MullvadApp {
                             .cursor_pointer()
                             .child(
                                 icon(
-                                    if self.panel_details_open {
+                                    if full {
                                         "icon-chevron-down"
                                     } else {
                                         "icon-chevron-up"
@@ -981,7 +979,11 @@ impl MullvadApp {
                             .on_mouse_up(
                                 MouseButton::Left,
                                 cx.listener(|this, _, _, cx| {
-                                    this.panel_details_open = !this.panel_details_open;
+                                    this.panel_level = if this.panel_level == PanelLevel::Full {
+                                        PanelLevel::Middle
+                                    } else {
+                                        PanelLevel::Full
+                                    };
                                     cx.notify();
                                 }),
                             ),
@@ -1031,7 +1033,7 @@ impl MullvadApp {
                     let inner_w = 16.0 * 2.0; // panel padding
                     let avail = f32::from(bounds.size.width) - 32.0 - inner_w;
                     let mut pill_row: Vec<AnyElement> = Vec::new();
-                    if self.panel_details_open {
+                    if full {
                         for (ind, label) in indicators.iter().zip(labels.iter()) {
                             let target = feature_target(ind);
                             pill_row.push(pill(
@@ -1085,7 +1087,7 @@ impl MullvadApp {
                                 "pill-more",
                                 &more_label(total - fit),
                                 Some(handler(|this, _, cx| {
-                                    this.panel_details_open = true;
+                                    this.panel_level = PanelLevel::Full;
                                     cx.notify();
                                 })),
                             ));
@@ -1093,12 +1095,12 @@ impl MullvadApp {
                     }
                     let _ = avail;
                     let mut row = div().flex().gap(px(6.)).overflow_hidden();
-                    if self.panel_details_open {
+                    if full {
                         row = row.flex_wrap();
                     }
                     panel_children.push(row.children(pill_row).into_any_element());
                 }
-                if self.panel_details_open
+                if full
                     && let Some(t) = &ts
                 {
                     let mut det: Vec<AnyElement> = vec![
@@ -1323,7 +1325,7 @@ impl MullvadApp {
         // software-blurred copy of the globe (the backdrop-filter the
         // Electron panel gets from Chromium).
         let panel_bg: Hsla = rgb(0x101823).into();
-        let panel_alpha = if self.panel_details_open { 0.62 } else { 0.45 };
+        let panel_alpha = if full { 0.62 } else { 0.45 };
         let panel = div()
             .absolute()
             .left(px(16.))
@@ -1333,16 +1335,16 @@ impl MullvadApp {
             .border_1()
             .border_color(a(WHITE, 0.08))
             .bg(panel_bg.alpha(panel_alpha))
-            // Clicking the full panel again releases the pin (when the
-            // cursor is over the map the panel shrinks back to the
-            // strip).
+            // Clicking the panel toggles Middle <-> Full. (Child
+            // buttons handle their own clicks first.)
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
-                    if this.panel_pinned {
-                        this.panel_pinned = false;
-                        cx.notify();
-                    }
+                    this.panel_level = match this.panel_level {
+                        PanelLevel::Full => PanelLevel::Middle,
+                        _ => PanelLevel::Full,
+                    };
+                    cx.notify();
                 }),
             )
             .px(px(16.))
@@ -1445,6 +1447,10 @@ impl MullvadApp {
         let open = self.loc_ctx_menu.as_deref() == Some(row_key);
         div()
             .id(sid(&format!("loc-more-{row_key}")))
+            .size(px(24.))
+            .flex()
+            .items_center()
+            .justify_center()
             .cursor_pointer()
             .child(
                 icon("icon-more-horizontal", px(size))
@@ -1484,6 +1490,7 @@ impl MullvadApp {
         remove_label: &str,
         daita_override: bool,
         _entry_mode: bool,
+        overlay: bool,
     ) -> AnyElement {
         let popup_id = format!("loc-ctx-{row_key}");
         let mut items: Vec<AnyElement> = Vec::new();
@@ -1680,21 +1687,31 @@ impl MullvadApp {
                     .into_any_element(),
             );
         }
-        div()
-            .w_full()
+        let card = div()
+            .w(px(210.))
             .rounded(px(8.))
             .bg(rgb(BLUE_40))
             .border_1()
             .border_color(a(WHITE, 0.12))
             .shadow_lg()
-            .mx(px(8.))
-            .mt(px(2.))
-            .mb(px(8.))
             .flex()
             .flex_col()
             .py(px(6.))
-            .children(items)
-            .into_any_element()
+            .children(items);
+        if overlay {
+            // Floating popup anchored at the row (official client):
+            // absolutely positioned at the top-right of the row's
+            // relative wrapper, overlapping content below instead of
+            // pushing it down.
+            div()
+                .absolute()
+                .top(px(0.))
+                .right(px(8.))
+                .child(card)
+                .into_any_element()
+        } else {
+            card.w_full().mx(px(8.)).mt(px(2.)).mb(px(8.)).into_any_element()
+        }
     }
 
     pub fn select_location_view(&mut self, cx: &mut Context<Self>) -> Div {
@@ -2147,6 +2164,7 @@ impl MullvadApp {
                                     "Remove from list",
                                     daita_override,
                                     entry_mode,
+                                    false,
                                 ));
                             }
                         }
@@ -2346,19 +2364,23 @@ impl MullvadApp {
                     .into_any_element()
             };
 
-            let mut card_children: Vec<AnyElement> = vec![header];
-            if self.loc_ctx_menu.as_deref() == Some(format!("country-{code_s}").as_str()) {
-                card_children.push(self.loc_ctx_card(
+            let country_key = format!("country-{code_s}");
+            let mut header_wrap: Vec<AnyElement> = vec![header];
+            if self.loc_ctx_menu.as_deref() == Some(country_key.as_str()) {
+                header_wrap.push(self.loc_ctx_card(
                     cx,
-                    &format!("country-{code_s}"),
+                    &country_key,
                     GeographicLocationConstraint::Country(country.code.clone()),
                     &country.name,
                     None,
                     "",
                     daita_override,
                     entry_mode,
+                    true,
                 ));
             }
+            let mut card_children: Vec<AnyElement> =
+                vec![div().relative().children(header_wrap).into_any_element()];
             if expanded {
                 card_children.push(div().mx(px(12.)).child(divider()).into_any_element());
                 for city in &country_cities {
@@ -2485,8 +2507,8 @@ impl MullvadApp {
                                 .into_any_element(),
                         );
                     }
-                    card_children.push(
-                        div()
+                    {
+                        let mut row_kids: Vec<AnyElement> = vec![div()
                             .flex()
                             .flex_row()
                             .items_center()
@@ -2496,22 +2518,26 @@ impl MullvadApp {
                             .py(px(10.))
                             .when(city_selected, |d| d.bg(rgb(BLUE_80)))
                             .children(crow)
-                            .into_any_element(),
-                    );
-                    if self.loc_ctx_menu.as_deref() == Some(city_row_key.as_str()) {
-                        card_children.push(self.loc_ctx_card(
-                            cx,
-                            &city_row_key,
-                            GeographicLocationConstraint::City(
-                                country.code.clone(),
-                                city.code.clone(),
-                            ),
-                            &city.name,
-                            None,
-                            "",
-                            daita_override,
-                            entry_mode,
-                        ));
+                            .into_any_element()];
+                        if self.loc_ctx_menu.as_deref() == Some(city_row_key.as_str()) {
+                            row_kids.push(self.loc_ctx_card(
+                                cx,
+                                &city_row_key,
+                                GeographicLocationConstraint::City(
+                                    country.code.clone(),
+                                    city.code.clone(),
+                                ),
+                                &city.name,
+                                None,
+                                "",
+                                daita_override,
+                                entry_mode,
+                                true,
+                            ));
+                        }
+                        card_children.push(
+                            div().relative().children(row_kids).into_any_element(),
+                        );
                     }
                     // Servers in this city (pickable, official parity).
                     // Only shown when the city is expanded (or while
@@ -2615,34 +2641,38 @@ impl MullvadApp {
                         if editing_list.is_none() {
                             srow.push(self.loc_more_btn(cx, &host_row_key, 18.0, false));
                         }
-                        card_children.push(
-                            div()
+                        {
+                            let mut row_kids: Vec<AnyElement> = vec![div()
                                 .flex()
                                 .flex_row()
                                 .items_center()
                                 .gap(px(6.))
                                 .pl(px(56.))
                                 .pr(px(12.))
-                                .py(px(7.))
+                                .py(px(6.))
                                 .when(host_selected, |d| d.bg(rgb(BLUE_80)))
                                 .children(srow)
-                                .into_any_element(),
-                        );
-                        if self.loc_ctx_menu.as_deref() == Some(host_row_key.as_str()) {
-                            card_children.push(self.loc_ctx_card(
-                                cx,
-                                &host_row_key,
-                                GeographicLocationConstraint::Hostname(
-                                    country.code.clone(),
-                                    city.code.clone(),
-                                    host_label.clone().into(),
-                                ),
-                                &host_label,
-                                None,
-                                "",
-                                daita_override,
-                                entry_mode,
-                            ));
+                                .into_any_element()];
+                            if self.loc_ctx_menu.as_deref() == Some(host_row_key.as_str()) {
+                                row_kids.push(self.loc_ctx_card(
+                                    cx,
+                                    &host_row_key,
+                                    GeographicLocationConstraint::Hostname(
+                                        country.code.clone(),
+                                        city.code.clone(),
+                                        host_label.clone().into(),
+                                    ),
+                                    &host_label,
+                                    None,
+                                    "",
+                                    daita_override,
+                                    entry_mode,
+                                    true,
+                                ));
+                            }
+                            card_children.push(
+                                div().relative().children(row_kids).into_any_element(),
+                            );
                         }
                     }
                 }
@@ -2657,7 +2687,7 @@ impl MullvadApp {
                     .children(card_children)
                     .into_any_element(),
             );
-            children.push(div().h(px(8.)).into_any_element());
+            children.push(div().h(px(4.)).into_any_element());
             rendered += 1;
         }
         if rendered == 0 {
