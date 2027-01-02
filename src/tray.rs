@@ -16,6 +16,9 @@ pub enum TrayIconState {
     Securing,
     Secured,
     Notification,
+    /// Startup placeholder shown until the first daemon tunnel state
+    /// arrives (never flashes red-unsecured before detection).
+    Placeholder,
 }
 
 #[derive(Debug, Clone)]
@@ -33,7 +36,7 @@ pub struct TrayState {
 impl Default for TrayState {
     fn default() -> Self {
         Self {
-            icon: TrayIconState::Unsecured,
+            icon: TrayIconState::Placeholder,
             frame: 0,
             tooltip: "Mullvad VPN".into(),
             connected: false,
@@ -177,9 +180,16 @@ impl IconSet {
             return self.placeholder.clone();
         }
         let idx = match state.icon {
+            TrayIconState::Placeholder => return self.placeholder.clone(),
             TrayIconState::Unsecured => 0,
-            TrayIconState::Securing => (state.frame.min(9)) as usize,
-            TrayIconState::Secured | TrayIconState::Notification => 8,
+            // Securing walks 0..9 through the lock animation; Secured
+            // holds the frame the walk reached (lock-9 = index 8,
+            // lock-10 = index 9 is the secured-with-red-dot end frame
+            // shown while still securing). Notification = lock-9.
+            TrayIconState::Securing | TrayIconState::Secured => {
+                (state.frame.min(9)) as usize
+            }
+            TrayIconState::Notification => 8,
         };
         set[idx.min(set.len() - 1)].clone()
     }

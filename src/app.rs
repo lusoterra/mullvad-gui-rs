@@ -284,6 +284,8 @@ pub struct MullvadApp {
     pub expanded_city: Option<String>,
     /// Open "..." context menu in Select location (row element id).
     pub loc_ctx_menu: Option<String>,
+    /// Cursor hovers the panel reconnect button (shows its tooltip).
+    pub reconnect_hover: bool,
     /// Smooth-scroll goal for the page container (None = at rest). The
     /// render loop damps `self.scroll` toward it every frame, like the
     /// map camera's goal smoothing.
@@ -440,6 +442,7 @@ impl MullvadApp {
             obf_port_open: None,
             expanded_city: None,
             loc_ctx_menu: None,
+            reconnect_hover: false,
             smooth_scroll_target: None,
             smooth_scroll_last: Instant::now(),
             nav_serial: 0,
@@ -1527,8 +1530,12 @@ impl MullvadApp {
     }
 
     /// Tray lock frame target per connection state (upstream
-    /// tray-icon-controller targets: unsecured 0, secured 8, securing 9);
-    /// the ticker walks the current frame toward it at 100ms/frame.
+    /// tray-icon-controller: unsecured walks to 0, securing walks UP
+    /// through the lock animation toward 9 (lock-10), secured holds
+    /// 8 (lock-9)). The ticker walks the current frame toward the
+    /// target at 100ms/frame; the icon honors state.frame for both
+    /// Securing and Secured, so reconnecting plays the full locking
+    /// animation and lands on lock-9 only once actually connected.
     pub fn tray_target_frame(&self) -> u8 {
         match &self.tunnel_state {
             Some(TunnelState::Connected { .. }) => 8,
@@ -2013,8 +2020,10 @@ impl MullvadApp {
                 }
                 self.tunnel_state = Some(state);
                 if first_state {
-                    // Snap the tray lock to its steady frame: a fresh
-                    // window must not replay the unlock->lock animation.
+                    // Startup detection: snap straight to the steady
+                    // frame of the already-known state (a fresh window
+                    // must not replay the locking animation). Real
+                    // transitions after this walk via tray_tick.
                     self.tray_frame = self.tray_target_frame();
                     self.push_tray_state();
                 }

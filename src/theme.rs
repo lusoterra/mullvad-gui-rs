@@ -39,6 +39,15 @@ pub const FUR: u32 = 0xD2943B;
 
 pub const WHITE: u32 = 0xFFFFFF;
 
+/// Location-list hierarchy tints (Select location): countries are
+/// bright, cities a step down, servers a step below that - matching
+/// the official client's dimmer-per-level rows so the tree reads at
+/// a glance.
+pub const LOC_COUNTRY: u32 = 0xFFFFFF;
+pub const LOC_CITY: u32 = 0xDCE8F5;
+pub const LOC_SERVER: u32 = 0x9DB4CC;
+pub const LOC_SERVER_DOWN: u32 = 0xE34039;
+
 // Globe / map colors (renderer/lib/3dmap.ts)
 pub const SPACE: u32 = 0x0A1923;
 pub const MARKER_SECURE: u32 = 0x44AD4D; // [0.267, 0.678, 0.302]

@@ -929,6 +929,7 @@ impl MullvadApp {
                         MouseButton::Left,
                         cx.listener(|this, _, _, cx| {
                             this.panel_level = PanelLevel::Middle;
+                            cx.stop_propagation();
                             cx.notify();
                         }),
                     )
@@ -984,6 +985,7 @@ impl MullvadApp {
                                     } else {
                                         PanelLevel::Full
                                     };
+                                    cx.stop_propagation();
                                     cx.notify();
                                 }),
                             ),
@@ -1188,6 +1190,28 @@ impl MullvadApp {
             panel_children.push(div().h(px(12.)).into_any_element());
         }
 
+        if self.reconnect_hover {
+            panel_children.push(
+                div()
+                    .w_full()
+                    .flex()
+                    .justify_end()
+                    .child(
+                        div()
+                            .px(px(8.))
+                            .py(px(4.))
+                            .rounded(px(4.))
+                            .bg(a(0x101823, 0.95))
+                            .border_1()
+                            .border_color(a(WHITE, 0.15))
+                            .text_size(px(11.))
+                            .text_color(rgb(WHITE))
+                            .shadow_md()
+                            .child(self.tr("Reconnect to the same server")),
+                    )
+                    .into_any_element(),
+            );
+        }
         // Location buttons: the official `MultiButton` - "Switch
         // location" fused with a square reconnect button (1px seam) while
         // connected; the selected location's name while disconnected.
@@ -1212,6 +1236,8 @@ impl MullvadApp {
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(WHITE))
                         .bg(rgb(BLUE))
+                        .border_1()
+                        .border_color(a(WHITE, 0.22))
                         .cursor_pointer()
                         .hover(move |s| s.bg(rgb(BLUE_60)))
                         .child(
@@ -1248,6 +1274,8 @@ impl MullvadApp {
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(WHITE))
                         .bg(rgb(BLUE))
+                        .border_1()
+                        .border_color(a(WHITE, 0.22))
                         .cursor_pointer()
                         .hover(move |s| s.bg(rgb(BLUE_60)))
                         .child(
@@ -1278,18 +1306,24 @@ impl MullvadApp {
                             .rounded_tl(px(0.))
                             .rounded_bl(px(0.))
                             .bg(rgb(BLUE_80))
+                            .border_1()
+                            .border_color(a(WHITE, 0.22))
                             .flex()
                             .items_center()
                             .justify_center()
                             .cursor_pointer()
                             .hover(|s| s.bg(rgb(BLUE_60)))
-                            .child(icon("icon-reconnect", px(18.)).text_color(rgb(WHITE)))
+                            .child(icon("icon-reconnect", px(18.)).text_color(rgb(WHITE)).into_any_element())
                             .on_mouse_up(
                                 MouseButton::Left,
                                 cx.listener(|this, _, _, cx| {
                                     this.reconnect(cx);
                                 }),
-                            ),
+                            )
+                            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                                this.reconnect_hover = *hovered;
+                                cx.notify();
+                            }))
                     )
                 })
                 .into_any_element(),
@@ -2415,7 +2449,7 @@ impl MullvadApp {
                                 .min_w(px(0.))
                                 .truncate()
                                 .text_size(px(15.))
-                                .text_color(rgb(if city_selected { GREEN } else { WHITE }))
+                                .text_color(rgb(if city_selected { GREEN } else { LOC_CITY }))
                                 .child(city.name.clone()),
                         )
                         .on_mouse_up(
@@ -2515,7 +2549,7 @@ impl MullvadApp {
                             .gap(px(6.))
                             .pl(px(24.))
                             .pr(px(12.))
-                            .py(px(10.))
+                            .py(px(8.))
                             .when(city_selected, |d| d.bg(rgb(BLUE_80)))
                             .children(crow)
                             .into_any_element()];
@@ -2583,9 +2617,9 @@ impl MullvadApp {
                                     .text_color(rgb(if host_selected {
                                         GREEN
                                     } else if relay.inner.active {
-                                        WHITE
+                                        LOC_SERVER
                                     } else {
-                                        RED
+                                        LOC_SERVER_DOWN
                                     }))
                                     .child(host_label.clone()),
                             )
@@ -2649,7 +2683,7 @@ impl MullvadApp {
                                 .gap(px(6.))
                                 .pl(px(56.))
                                 .pr(px(12.))
-                                .py(px(6.))
+                                .py(px(5.))
                                 .when(host_selected, |d| d.bg(rgb(BLUE_80)))
                                 .children(srow)
                                 .into_any_element()];
