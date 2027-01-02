@@ -160,6 +160,9 @@ impl MullvadApp {
     fn logo(&self, size: Pixels) -> Div {
         div()
             .size(size)
+            .rounded_full()
+            .overflow_hidden()
+            .bg(rgb(DARK_BLUE))
             .child(img("images/logo-icon.png").size_full())
     }
 
@@ -652,7 +655,14 @@ impl MullvadApp {
                 .flex_row()
                 .items_center()
                 .gap(px(10.))
-                .child(div().size(px(44.)).child(img("images/logo-icon.png").size_full()))
+                .child(
+                    div()
+                        .size(px(44.))
+                        .rounded_full()
+                        .overflow_hidden()
+                        .bg(rgb(DARK_BLUE))
+                        .child(img("images/logo-icon.png").size_full()),
+                )
                 .child(
                     div()
                         .flex_1()
@@ -1422,6 +1432,271 @@ impl MullvadApp {
         list.locations.contains(geo)
     }
 
+    /// The "..." button on a location row: toggles this row's context
+    /// menu (official client behaviour).
+    fn loc_more_btn(
+        &self,
+        cx: &mut Context<MullvadApp>,
+        row_key: &str,
+        size: f32,
+        danger: bool,
+    ) -> AnyElement {
+        let key = row_key.to_string();
+        let open = self.loc_ctx_menu.as_deref() == Some(row_key);
+        div()
+            .id(sid(&format!("loc-more-{row_key}")))
+            .cursor_pointer()
+            .child(
+                icon("icon-more-horizontal", px(size))
+                    .text_color(if open && danger {
+                        rgb(RED).into()
+                    } else {
+                        text_secondary()
+                    }),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| {
+                    this.loc_ctx_menu = if this.loc_ctx_menu.as_deref() == Some(key.as_str()) {
+                        None
+                    } else {
+                        Some(key.clone())
+                    };
+                    cx.notify();
+                }),
+            )
+            .into_any_element()
+    }
+
+    /// Context menu card rendered under a row when its "..." is open:
+    /// "Set as multihop entry" (disabled with reason when DAITA
+    /// overrides entry, or in Entry mode), "Add <place> to list" per
+    /// custom list + New list, and "Remove from list" when the row is
+    /// a member of the list being edited or viewed.
+    #[allow(clippy::too_many_arguments)]
+    fn loc_ctx_card(
+        &self,
+        cx: &mut Context<MullvadApp>,
+        row_key: &str,
+        geo: GeographicLocationConstraint,
+        place_label: &str,
+        remove_from: Option<mullvad_types::custom_list::Id>,
+        remove_label: &str,
+        daita_override: bool,
+        _entry_mode: bool,
+    ) -> AnyElement {
+        let popup_id = format!("loc-ctx-{row_key}");
+        let mut items: Vec<AnyElement> = Vec::new();
+        // --- Set as multihop entry (official first item) ---
+        {
+            let loc = LocationConstraint::Location(geo.clone());
+            let is_entry = self.current_entry_constraint().as_ref() == Some(&loc);
+            let blocked = daita_override;
+            let label = if is_entry {
+                "Current multihop entry".to_string()
+            } else {
+                "Set as multihop entry".to_string()
+            };
+            let sub = if daita_override {
+                Some("(Incompatible)".to_string())
+            } else {
+                None
+            };
+            let mut row = div()
+                .id(sid(&format!("{popup_id}-entry")))
+                .w_full()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(8.))
+                .px(px(14.))
+                .py(px(9.))
+                .cursor_pointer()
+                .hover(|st| st.bg(a(WHITE, 0.06)))
+                .child(
+                    icon("icon-add-circle", px(18.)).text_color(
+                        if blocked || is_entry {
+                            text_secondary()
+                        } else {
+                            rgb(WHITE).into()
+                        },
+                    ),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .text_size(px(14.))
+                                .text_color(if blocked { text_secondary() } else if is_entry { rgb(GREEN).into() } else { rgb(WHITE).into() })
+                                .child(label),
+                        )
+                        .children(sub.into_iter().map(|t| {
+                            div()
+                                .text_size(px(12.))
+                                .text_color(text_secondary())
+                                .child(t)
+                                .into_any_element()
+                        })),
+                );
+            if !blocked && !is_entry {
+                let loc_c = loc.clone();
+                row = row.on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _, cx| {
+                        this.set_entry_constraint(loc_c.clone());
+                        this.loc_ctx_menu = None;
+                        cx.notify();
+                    }),
+                );
+            }
+            items.push(row.into_any_element());
+            items.push(div().mx(px(14.)).child(divider()).into_any_element());
+        }
+        // --- Add to list / remove ---
+        let lists: Vec<_> = self
+            .settings
+            .as_ref()
+            .map(|st| st.custom_lists.iter().cloned().collect())
+            .unwrap_or_default();
+        for list in &lists {
+            let list_id = list.id();
+            let in_list = self.geo_in_list(list, &geo);
+            let geo_c = geo.clone();
+            let lname = list.name.clone();
+            let item_label = if in_list {
+                format!("Remove {place_label} from {}", list.name)
+            } else {
+                format!("Add {place_label} to {}", list.name)
+            };
+            items.push(
+                div()
+                    .id(sid(&format!("{popup_id}-list-{list_id:?}")))
+                    .w_full()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.))
+                    .px(px(14.))
+                    .py(px(9.))
+                    .cursor_pointer()
+                    .hover(|st| st.bg(a(WHITE, 0.06)))
+                    .child(
+                        div()
+                            .text_size(px(14.))
+                            .text_color(if in_list { rgb(GREEN) } else { rgb(WHITE) })
+                            .child(item_label),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .child(
+                                div()
+                                    .flex()
+                                    .justify_end()
+                                    .child(if in_list {
+                                        icon("icon-checkmark", px(16.)).text_color(rgb(GREEN)).into_any_element()
+                                    } else {
+                                        div().into_any_element()
+                                    }),
+                            ),
+                    )
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            this.toggle_list_membership(list_id, geo_c.clone());
+                            this.loc_ctx_menu = None;
+                            cx.notify();
+                        }),
+                    )
+                    .into_any_element(),
+            );
+            let _ = lname;
+        }
+        // --- New list ---
+        items.push(
+            div()
+                .id(sid(&format!("{popup_id}-newlist")))
+                .w_full()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(8.))
+                .px(px(14.))
+                .py(px(9.))
+                .cursor_pointer()
+                .hover(|st| st.bg(a(WHITE, 0.06)))
+                .child(icon("icon-add", px(18.)).text_color(rgb(WHITE)))
+                .child(
+                    div()
+                        .text_size(px(14.))
+                        .text_color(rgb(WHITE))
+                        .child("+ New list"),
+                )
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _, cx| {
+                        this.loc_ctx_menu = None;
+                        this.creating_list = true;
+                        cx.notify();
+                    }),
+                )
+                .into_any_element(),
+        );
+        // --- Remove from list (member rows) ---
+        if let Some(list_id) = remove_from {
+            let geo_c = geo.clone();
+            items.push(div().mx(px(14.)).child(divider()).into_any_element());
+            items.push(
+                div()
+                    .id(sid(&format!("{popup_id}-remove")))
+                    .w_full()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.))
+                    .px(px(14.))
+                    .py(px(9.))
+                    .cursor_pointer()
+                    .hover(|st| st.bg(a(WHITE, 0.06)))
+                    .child(icon("icon-trash", px(18.)).text_color(rgb(RED)))
+                    .child(
+                        div()
+                            .text_size(px(14.))
+                            .text_color(rgb(WHITE))
+                            .child(remove_label.to_string()),
+                    )
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            this.toggle_list_membership(list_id, geo_c.clone());
+                            this.loc_ctx_menu = None;
+                            cx.notify();
+                        }),
+                    )
+                    .into_any_element(),
+            );
+        }
+        div()
+            .w_full()
+            .rounded(px(8.))
+            .bg(rgb(BLUE_40))
+            .border_1()
+            .border_color(a(WHITE, 0.12))
+            .shadow_lg()
+            .mx(px(8.))
+            .mt(px(2.))
+            .mb(px(8.))
+            .flex()
+            .flex_col()
+            .py(px(6.))
+            .children(items)
+            .into_any_element()
+    }
+
     pub fn select_location_view(&mut self, cx: &mut Context<Self>) -> Div {
         let search = self
             .input_text(&self.location_search_input, cx)
@@ -1822,6 +2097,9 @@ impl MullvadApp {
                             };
                             let label_c = label.clone();
                             let geo_c = geo.clone();
+                            let member_key = format!("member-{list_id:?}-{label}");
+                            let member_open =
+                                self.loc_ctx_menu.as_deref() == Some(member_key.as_str());
                             members.push(
                                 div()
                                     .w_full()
@@ -1840,6 +2118,7 @@ impl MullvadApp {
                                             .text_color(rgb(WHITE))
                                             .child(label_c),
                                     )
+                                    .child(self.loc_more_btn(cx, &member_key, 18.0, true))
                                     .child(
                                         div()
                                             .id(sid(&format!("list-remove-{list_id:?}-{label}")))
@@ -1858,6 +2137,18 @@ impl MullvadApp {
                                     )
                                     .into_any_element(),
                             );
+                            if member_open {
+                                members.push(self.loc_ctx_card(
+                                    cx,
+                                    &member_key,
+                                    geo.clone(),
+                                    &label,
+                                    Some(list_id),
+                                    "Remove from list",
+                                    daita_override,
+                                    entry_mode,
+                                ));
+                            }
                         }
                         if members.is_empty() {
                             members.push(
@@ -1887,8 +2178,10 @@ impl MullvadApp {
                 }
             }
             children.push(
-                small_text("Click “+” on a location to add it to a list you are editing.")
-                    .into_any_element(),
+                small_text(
+                    "Use “...” on a location to set a multihop entry or add it to a custom list.",
+                )
+                .into_any_element(),
             );
             children.push(div().h(px(10.)).into_any_element());
         }
@@ -2037,6 +2330,9 @@ impl MullvadApp {
                         )
                         .into_any_element(),
                 );
+                if editing_list.is_none() {
+                    hc.push(self.loc_more_btn(cx, &format!("country-{code_s}"), 20.0, false));
+                }
                 div()
                     .flex()
                     .flex_row()
@@ -2044,11 +2340,25 @@ impl MullvadApp {
                     .gap(px(6.))
                     .px(px(12.))
                     .py(px(12.))
+                    .when(expanded || country_selected, |d| d.bg(rgb(BLUE_80)))
+                    .rounded(px(8.))
                     .children(hc)
                     .into_any_element()
             };
 
             let mut card_children: Vec<AnyElement> = vec![header];
+            if self.loc_ctx_menu.as_deref() == Some(format!("country-{code_s}").as_str()) {
+                card_children.push(self.loc_ctx_card(
+                    cx,
+                    &format!("country-{code_s}"),
+                    GeographicLocationConstraint::Country(country.code.clone()),
+                    &country.name,
+                    None,
+                    "",
+                    daita_override,
+                    entry_mode,
+                ));
+            }
             if expanded {
                 card_children.push(div().mx(px(12.)).child(divider()).into_any_element());
                 for city in &country_cities {
@@ -2094,6 +2404,8 @@ impl MullvadApp {
                             }),
                         )
                         .into_any_element()];
+                    let city_row_key = format!("city-{}/{}", country.code, city.code);
+                    crow.push(self.loc_more_btn(cx, &city_row_key, 20.0, false));
                     {
                         let city_key = format!("{}/{}", country.code, city.code);
                         let city_expanded =
@@ -2182,9 +2494,25 @@ impl MullvadApp {
                             .pl(px(24.))
                             .pr(px(12.))
                             .py(px(10.))
+                            .when(city_selected, |d| d.bg(rgb(BLUE_80)))
                             .children(crow)
                             .into_any_element(),
                     );
+                    if self.loc_ctx_menu.as_deref() == Some(city_row_key.as_str()) {
+                        card_children.push(self.loc_ctx_card(
+                            cx,
+                            &city_row_key,
+                            GeographicLocationConstraint::City(
+                                country.code.clone(),
+                                city.code.clone(),
+                            ),
+                            &city.name,
+                            None,
+                            "",
+                            daita_override,
+                            entry_mode,
+                        ));
+                    }
                     // Servers in this city (pickable, official parity).
                     // Only shown when the city is expanded (or while
                     // searching): country -> cities -> servers, one
@@ -2282,6 +2610,11 @@ impl MullvadApp {
                                     .into_any_element(),
                             );
                         }
+                        let host_row_key =
+                            format!("host-{}/{}-{}", country.code, city.code, host_label);
+                        if editing_list.is_none() {
+                            srow.push(self.loc_more_btn(cx, &host_row_key, 18.0, false));
+                        }
                         card_children.push(
                             div()
                                 .flex()
@@ -2291,9 +2624,26 @@ impl MullvadApp {
                                 .pl(px(56.))
                                 .pr(px(12.))
                                 .py(px(7.))
+                                .when(host_selected, |d| d.bg(rgb(BLUE_80)))
                                 .children(srow)
                                 .into_any_element(),
                         );
+                        if self.loc_ctx_menu.as_deref() == Some(host_row_key.as_str()) {
+                            card_children.push(self.loc_ctx_card(
+                                cx,
+                                &host_row_key,
+                                GeographicLocationConstraint::Hostname(
+                                    country.code.clone(),
+                                    city.code.clone(),
+                                    host_label.clone().into(),
+                                ),
+                                &host_label,
+                                None,
+                                "",
+                                daita_override,
+                                entry_mode,
+                            ));
+                        }
                     }
                 }
             }
@@ -2601,73 +2951,95 @@ impl MullvadApp {
                 .into_any_element(),
         );
 
-        children.push(div().h(px(20.)).into_any_element());
-        children.push(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(10.))
-                .children(vec![
-                    div()
-                        .id(sid("buy-more"))
-                        .w_full()
-                        .h(px(46.))
-                        .rounded(px(4.))
-                        .bg(rgb(GREEN_80))
-                        .flex()
-                        .items_center()
-                        .px(px(16.))
-                        .cursor_pointer()
-                        .hover(|s| s.bg(rgb(GREEN)))
-                        .child(div().w(px(18.)))
-                        .child(
-                            div()
-                                .flex_1()
-                                .text_center()
-                                .text_size(px(16.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(WHITE))
-                                .child(self.tr("Buy more credit")),
-                        )
-                        .child(icon("icon-external", px(18.)).text_color(rgb(WHITE)))
-                        .on_mouse_up(
-                            MouseButton::Left,
-                            cx.listener(|this, _, _, _| {
-                                this.send(DaemonCmd::GetWwwAuthToken);
-                            }),
-                        )
-                        .into_any_element(),
-                    button(
-                        cx,
-                        "redeem-voucher-acc",
-                        &self.tr("Redeem voucher"),
-                        BtnKind::Green,
-                        true,
-                        handler(|this, _, cx| this.navigate(Screen::RedeemVoucher, cx)),
+        // Buy/Redeem/Log out pinned to the bottom of the screen
+        // (official Account layout), outside the scroll page.
+        let actions = div()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .px(px(16.))
+            .pt(px(8.))
+            .pb(px(16.))
+            .child(
+                div()
+                    .id(sid("buy-more"))
+                    .w_full()
+                    .h(px(46.))
+                    .rounded(px(4.))
+                    .bg(rgb(GREEN_80))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(8.))
+                    .px(px(16.))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(GREEN)))
+                    .child(
+                        div()
+                            .text_size(px(16.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(WHITE))
+                            .child(self.tr("Buy more credit")),
                     )
-                    .into_any_element(),
-                    button(
-                        cx,
-                        "logout-btn",
-                        &self.tr("Log out"),
-                        BtnKind::Danger,
-                        true,
-                        handler(|this, _, cx| {
-                            this.send(DaemonCmd::Logout);
-                            cx.notify();
+                    .child(icon("icon-external", px(18.)).text_color(rgb(WHITE)))
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, _| {
+                            this.send(DaemonCmd::GetWwwAuthToken);
                         }),
-                    )
-                    .into_any_element(),
-                ])
-                .into_any_element(),
-        );
+                    ),
+            )
+            .child(button(
+                cx,
+                "redeem-voucher-acc",
+                &self.tr("Redeem voucher"),
+                BtnKind::Green,
+                true,
+                handler(|this, _, cx| this.navigate(Screen::RedeemVoucher, cx)),
+            ))
+            .child(button(
+                cx,
+                "logout-btn",
+                &self.tr("Log out"),
+                BtnKind::Danger,
+                true,
+                handler(|this, _, cx| {
+                    this.send(DaemonCmd::Logout);
+                    cx.notify();
+                }),
+            ));
+        // Big in-page title (official Account has no header bar), then
+        // the back chevron + scrollable info, actions pinned below.
+        let title = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(4.))
+            .px(px(8.))
+            .pt(px(10.))
+            .pb(px(4.))
+            .child(icon_btn(
+                cx,
+                "icon-chevron-left",
+                px(26.),
+                handler(|this, _, cx| this.go_back(cx)),
+            ))
+            .child(
+                div()
+                    .text_size(px(26.))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(rgb(WHITE))
+                    .truncate()
+                    .child(self.tr("Account")),
+            );
         div()
             .size_full()
             .flex()
             .flex_col()
             .bg(rgb(DARK_BLUE))
-            .child(screen_header(cx, &self.tr("Account"), true, None, None))
+            .child(title)
             .child(self.page(cx, children))
+            .child(actions)
     }
 
     pub fn expired_view(&mut self, cx: &mut Context<Self>) -> Div {

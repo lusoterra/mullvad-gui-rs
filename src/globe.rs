@@ -591,38 +591,43 @@ pub fn blur_region_bgra(
         }
     }
 
-    // Rounded-corner alpha so the blur stops exactly at the panel edges.
+    // Soft edge falloff: fade alpha out over the outer ~2 small px on
+    // every side (and fully at the rounded corners). A hard alpha cut
+    // at the sampled rect edge produced the visible "thick border"
+    // fringe where the 1/8-res texels met the unblurred globe.
     let rr = radius.round().max(1.0);
+    let edge = 2.0f32;
     for sy in 0..dh {
         for sx in 0..dw {
             let fx = sx as f32 + 0.5;
             let fy = sy as f32 + 0.5;
+            let ex = fx.min(dw as f32 - fx).min(fx).min(dw as f32 - fx);
+            let ey = fy.min(dh as f32 - fy).min(fy).min(dh as f32 - fy);
+            let mut a = (ex.min(ey) / edge).clamp(0.0, 1.0);
+            // Rounded corners: distance outside the corner circles.
             let near_right = fx > dw as f32 - rr;
             let near_left = fx < rr;
             let near_bottom = fy > dh as f32 - rr;
             let near_top = fy < rr;
-            let (cx, cy);
-            if near_left && near_top {
-                cx = rr;
-                cy = rr;
+            let corner = if near_left && near_top {
+                Some((rr, rr))
             } else if near_right && near_top {
-                cx = dw as f32 - rr;
-                cy = rr;
+                Some((dw as f32 - rr, rr))
             } else if near_left && near_bottom {
-                cx = rr;
-                cy = dh as f32 - rr;
+                Some((rr, dh as f32 - rr))
             } else if near_right && near_bottom {
-                cx = dw as f32 - rr;
-                cy = dh as f32 - rr;
+                Some((dw as f32 - rr, dh as f32 - rr))
             } else {
-                continue;
+                None
+            };
+            if let Some((cx, cy)) = corner {
+                let ddx = fx - cx;
+                let ddy = fy - cy;
+                let d = (ddx * ddx + ddy * ddy).sqrt();
+                a = a.min(((rr - d) / edge + 0.5).clamp(0.0, 1.0));
             }
-            let ddx = fx - cx;
-            let ddy = fy - cy;
-            if ddx * ddx + ddy * ddy > rr * rr {
-                let o = ((sy * dw + sx) * 4 + 3) as usize;
-                small[o] = 0;
-            }
+            let o = ((sy * dw + sx) * 4 + 3) as usize;
+            small[o] = (255.0 * a) as u8;
         }
     }
     Some((dw, dh, small))

@@ -270,6 +270,8 @@ pub struct MullvadApp {
     pub obf_port_open: Option<String>,
     /// Expanded city in Select location ("cc/ci").
     pub expanded_city: Option<String>,
+    /// Open "..." context menu in Select location (row element id).
+    pub loc_ctx_menu: Option<String>,
     /// Smooth-scroll goal for the page container (None = at rest). The
     /// render loop damps `self.scroll` toward it every frame, like the
     /// map camera's goal smoothing.
@@ -424,6 +426,7 @@ impl MullvadApp {
             wg_rotation_open: false,
             obf_port_open: None,
             expanded_city: None,
+            loc_ctx_menu: None,
             smooth_scroll_target: None,
             smooth_scroll_last: Instant::now(),
             nav_serial: 0,
@@ -713,6 +716,19 @@ impl MullvadApp {
             // Optimistic local mirror; daemon event will confirm.
             self.settings = Some(s);
         }
+    }
+
+    /// Set the multihop entry location directly (the "..." menu's
+    /// "Set as multihop entry" action), without leaving this screen.
+    pub fn set_entry_constraint(&mut self, loc: LocationConstraint) {
+        self.with_settings(|s| {
+            let c = Self::relay_constraints_mut(s);
+            c.wireguard_constraints.entry_location = Constraint::Only(loc);
+        });
+    }
+
+    pub fn current_entry_constraint(&self) -> Option<LocationConstraint> {
+        self.current_location_for(true)
     }
 
     pub fn set_location_constraint(&mut self, loc: LocationConstraint) {
