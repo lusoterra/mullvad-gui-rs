@@ -535,6 +535,9 @@ fn open_main_window(cx: &mut App) {
     } else {
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
+            // Transparent so the app card's border/shadow frame shows
+            // the desktop through the margin, like the layer-shell path.
+            window_background: WindowBackgroundAppearance::Transparent,
             titlebar: Some(TitlebarOptions {
                 title: Some("Mullvad VPN".into()),
                 ..Default::default()

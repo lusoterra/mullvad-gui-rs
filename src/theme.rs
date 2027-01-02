@@ -57,6 +57,12 @@ pub fn divider_color() -> Hsla {
 }
 
 /// Window metrics from shared/constants/dimensions.ts (content box).
-pub const WINDOW_W: f32 = 320.0;
-pub const WINDOW_H: f32 = 568.0;
+/// The outer window is the content box plus a transparent frame on
+/// every side, inside which the app card draws its border and drop
+/// shadow (layer-shell surfaces get no compositor border/shadow).
+pub const CONTENT_W: f32 = 320.0;
+pub const CONTENT_H: f32 = 568.0;
+pub const WINDOW_FRAME: f32 = 8.0;
+pub const WINDOW_W: f32 = CONTENT_W + WINDOW_FRAME * 2.0;
+pub const WINDOW_H: f32 = CONTENT_H + WINDOW_FRAME * 2.0;
 pub const HEADER_H: f32 = 68.0;

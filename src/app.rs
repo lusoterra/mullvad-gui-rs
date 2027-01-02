@@ -2007,8 +2007,10 @@ impl gpui::Render for MullvadApp {
             self.nav_prev = None;
         }
         let screen_el: gpui::Div = if transitioning {
-            let win_w = f32::from(window.bounds().size.width);
-            let win_h = f32::from(window.bounds().size.height);
+            // Slide distances are in content-box space (inside the
+            // border/shadow frame).
+            let win_w = f32::from(window.bounds().size.width) - WINDOW_FRAME * 2.0;
+            let win_h = f32::from(window.bounds().size.height) - WINDOW_FRAME * 2.0;
             // (new_from, old_to, old_in_front) per upstream
             // transition-hooks.ts transforms.
             let (new_from, old_to, old_front) = match self.nav_kind {
@@ -2063,7 +2065,6 @@ impl gpui::Render for MullvadApp {
         };
         div()
             .size_full()
-            .bg(rgb(DARK_BLUE))
             .font_family(FONT_FAMILY)
             .text_color(rgb(WHITE))
             .on_action(cx.listener(|this, _: &crate::QuitApp, _, cx| {
@@ -2083,6 +2084,22 @@ impl gpui::Render for MullvadApp {
                     }
                 }),
             )
-            .child(screen_el)
+            // App card: the window surface itself is transparent, so the
+            // border and drop shadow are drawn by the card in its frame
+            // margin (layer-shell windows get neither from the
+            // compositor). Contents clip to the rounded corners.
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .m(px(WINDOW_FRAME))
+                    .rounded(px(12.))
+                    .border_1()
+                    .border_color(a(WHITE, 0.18))
+                    .shadow_lg()
+                    .overflow_hidden()
+                    .bg(rgb(DARK_BLUE))
+                    .child(screen_el),
+            )
     }
 }
