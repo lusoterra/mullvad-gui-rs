@@ -1487,16 +1487,32 @@ impl MullvadApp {
 
     pub fn hide_window(&mut self, cx: &mut Context<Self>) {
         self.window_visible = false;
+        // Snapshot our state for the next open BEFORE destroying the
+        // window. This must happen here, on `self`: the App-level hide
+        // used to fetch the snapshot via `view.update()`, which panicked
+        // ("cannot update while already being updated") whenever hide
+        // was triggered from inside an update - i.e. every tray click.
+        crate::store_window_cache(
+            cx,
+            crate::WindowCache::new(
+                self.tunnel_state.clone(),
+                self.settings.clone(),
+                self.relay_list.clone(),
+                self.screen.clone(),
+                self.offline_location,
+                self.feature_indicators.clone(),
+            ),
+        );
         crate::hide_main_window(cx);
         cx.notify();
     }
 
     pub fn toggle_window(&mut self, cx: &mut Context<Self>) {
-        // Tray click: only hide when the window is actually visible AND
-        // focused. If it's open but buried under other windows, raise it
-        // back to the top instead of hiding it (no double-click needed to
-        // get it back).
-        if self.window_visible && self.window_active {
+        // One tray click, one toggle: visible hides, hidden shows.
+        // Layer-shell popups sit on the top layer and cannot be buried,
+        // and gating the hide on `window_active` made the first click
+        // a no-op (it only re-activated a window that was already up).
+        if self.window_visible {
             self.hide_window(cx);
         } else {
             self.show_window(cx);

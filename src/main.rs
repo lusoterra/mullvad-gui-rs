@@ -386,8 +386,46 @@ pub fn show_main_window(cx: &mut App) {
     }
 }
 
+impl WindowCache {
+    pub fn new(
+        tunnel_state: Option<mullvad_types::states::TunnelState>,
+        settings: Option<mullvad_types::settings::Settings>,
+        relay_list: Option<mullvad_types::relay_list::RelayList>,
+        screen: app::Screen,
+        offline_location: Option<(f64, f64)>,
+        feature_indicators: Option<mullvad_types::features::FeatureIndicators>,
+    ) -> Self {
+        Self {
+            tunnel_state,
+            settings,
+            relay_list,
+            screen,
+            offline_location,
+            feature_indicators,
+        }
+    }
+}
+
+/// Stash a state snapshot for the next window open (called by the view
+/// itself while it is being updated - see the hide crash note below).
+pub fn store_window_cache(cx: &App, cache: WindowCache) {
+    let Some(g) = cx.try_global::<WindowGlobal>() else {
+        return;
+    };
+    let mut st = g.0.lock().unwrap_or_else(|e| e.into_inner());
+    st.tunnel_state = cache.tunnel_state.clone();
+    st.tray_frame = tray_frame_target(&st.tunnel_state);
+    st.cache = Some(cache);
+}
+
 /// Hide the main window: minimize a normal window, or destroy a layer-shell
 /// surface (GPUI cannot hide layer-shell surfaces any other way).
+///
+/// The caller (the view, mid-update) snapshots its state via
+/// `store_window_cache` beforehand: re-entering the view with
+/// `view.update()` from here panicked with "cannot update MullvadApp
+/// while it is already being updated" on every tray-click hide, so the
+/// first click never closed anything.
 pub fn hide_main_window(cx: &mut App) {
     let (handle, layer) = {
         let g = cx.global::<WindowGlobal>();
@@ -396,24 +434,6 @@ pub fn hide_main_window(cx: &mut App) {
     };
     if let Some(h) = handle {
         if layer {
-            // Snapshot the app state first so the next open restores it
-            // instantly (no launch/unsecured flash, no tray replay).
-            let state_arc = cx.global::<WindowGlobal>().0.clone();
-            if let Some(view) = current_view(&state_arc)
-                && let Ok(cached) = view.update(cx, |this, _| WindowCache {
-                    tunnel_state: this.tunnel_state.clone(),
-                    settings: this.settings.clone(),
-                    relay_list: this.relay_list.clone(),
-                    screen: this.screen.clone(),
-                    offline_location: this.offline_location,
-                    feature_indicators: this.feature_indicators.clone(),
-                })
-            {
-                let mut st = state_arc.lock().unwrap();
-                st.tunnel_state = cached.tunnel_state.clone();
-                st.tray_frame = tray_frame_target(&st.tunnel_state);
-                st.cache = Some(cached);
-            }
             let ok = h
                 .update(cx, |_, window, _| {
                     window.remove_window();
@@ -552,10 +572,15 @@ fn open_main_window(cx: &mut App) {
             st.tray_has_state = true;
             st.tray_frame = tray_frame_target(&st.tunnel_state);
         }
-        if !layer {
-            // Close-to-tray (normal windows): closing minimizes instead of
-            // quitting, unless we are really quitting.
+        {
+            // Close-to-tray for every window kind: closing minimizes a
+            // normal window or destroys a layer-shell surface (with a
+            // state snapshot for instant reopen), unless we are really
+            // quitting. Without a handler on layer-shell windows the
+            // compositor destroyed the surface behind our back, leaving
+            // stale handle/view state that broke the next close.
             let weak_close = view.downgrade();
+            let layer_close = layer;
             window.on_window_should_close(cx, move |window, cx| {
                 let quitting = weak_close
                     .update(cx, |this, _| this.quitting)
@@ -563,13 +588,26 @@ fn open_main_window(cx: &mut App) {
                 if quitting {
                     return true;
                 }
-                window.minimize_window();
-                let _ = weak_close.update(cx, |this, cx| {
-                    this.window_visible = false;
-                    cx.notify();
-                });
+                if layer_close {
+                    // Destroy after the close request completes: hiding
+                    // the window from inside its own close callback is
+                    // re-entrant.
+                    let weak_hide = weak_close.clone();
+                    cx.spawn(async move |cx| {
+                        let _ = weak_hide.update(cx, |this, cx| this.hide_window(cx));
+                    })
+                    .detach();
+                } else {
+                    window.minimize_window();
+                    let _ = weak_close.update(cx, |this, cx| {
+                        this.window_visible = false;
+                        cx.notify();
+                    });
+                }
                 false
             });
+        }
+        if !layer {
             if start_minimized {
                 window.minimize_window();
                 view.update(cx, |this, _| {
