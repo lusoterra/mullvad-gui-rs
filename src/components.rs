@@ -195,6 +195,25 @@ pub fn button_sm(
     .into_any_element()
 }
 
+/// Last rendered state of every switch, keyed by element id. GPUI
+/// animations restart from delta 0 whenever an element is remounted,
+/// so keying the knob/track animation purely off `checked` replayed
+/// the slide on every navigation back into a settings screen (the
+/// toggle flicker). Remembering the state here means a switch only
+/// animates when its value actually changes; remounts render at the
+/// settled position.
+struct SwitchMem {
+    checked: bool,
+    serial: u64,
+    from_t: f32,
+    anim_start: Option<std::time::Instant>,
+}
+
+thread_local! {
+    static SWITCH_MEM: std::cell::RefCell<std::collections::HashMap<String, SwitchMem>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
 pub fn switch(
     cx: &mut Context<MullvadApp>,
     id: &str,
@@ -216,36 +235,73 @@ pub fn switch(
         let mix = |i: usize| (ca[i] + (cb[i] - ca[i]) * t).round() as u32;
         rgb((mix(0) << 16) | (mix(1) << 8) | mix(2)).into()
     };
+    let now = std::time::Instant::now();
+    let (anim_serial, from_t) = SWITCH_MEM.with(|mem| {
+        let mut mem = mem.borrow_mut();
+        let e = mem.entry(sid(id)).or_insert(SwitchMem {
+            checked,
+            serial: 0,
+            from_t: if checked { 1.0 } else { 0.0 },
+            anim_start: None,
+        });
+        if e.checked != checked {
+            e.from_t = if e.checked { 1.0 } else { 0.0 };
+            e.checked = checked;
+            e.serial += 1;
+            e.anim_start = Some(now);
+            (Some(e.serial), e.from_t)
+        } else if let Some(start) = e.anim_start {
+            if now.duration_since(start) >= std::time::Duration::from_millis(180) {
+                e.anim_start = None;
+                e.from_t = if checked { 1.0 } else { 0.0 };
+                (None, e.from_t)
+            } else {
+                (Some(e.serial), e.from_t)
+            }
+        } else {
+            (None, if checked { 1.0 } else { 0.0 })
+        }
+    });
+    let target_t = if checked { 1.0 } else { 0.0 };
     let knob = div()
         .absolute()
         .top(px(3.))
         .size(px(20.))
         .rounded_full()
         .bg(rgb(WHITE))
-        .shadow_md()
-        .with_animation(
-            ("switch-knob", checked as u64),
+        .shadow_md();
+    let knob = match anim_serial {
+        Some(serial) => knob.with_animation(
+            ("switch-knob", serial),
             gpui::Animation::new(std::time::Duration::from_millis(180))
                 .with_easing(gpui::ease_in_out),
             move |el, delta| {
-                let t = if checked { delta } else { 1.0 - delta };
+                let t = from_t + (target_t - from_t) * delta;
                 el.left(px(2.0 + 24.0 * t))
             },
-        );
-    let track = div()
-        .absolute()
-        .inset_0()
-        .rounded_full()
-        .with_animation(
-            ("switch-track", checked as u64),
-            gpui::Animation::new(std::time::Duration::from_millis(180))
-                .with_easing(gpui::ease_in_out),
-            move |el, delta| {
-                let t = if checked { delta } else { 1.0 - delta };
-                el.bg(lerp_hex(0x4A5A6E, GREEN, t))
-            },
         )
-        .child(knob);
+        .into_any_element(),
+        None => knob.left(px(2.0 + 24.0 * target_t)).into_any_element(),
+    };
+    let track = div().absolute().inset_0().rounded_full();
+    let track = match anim_serial {
+        Some(serial) => track
+            .with_animation(
+                ("switch-track", serial),
+                gpui::Animation::new(std::time::Duration::from_millis(180))
+                    .with_easing(gpui::ease_in_out),
+                move |el, delta| {
+                    let t = from_t + (target_t - from_t) * delta;
+                    el.bg(lerp_hex(0x4A5A6E, GREEN, t))
+                },
+            )
+            .child(knob)
+            .into_any_element(),
+        None => track
+            .bg(rgb(if checked { GREEN } else { 0x4A5A6E }))
+            .child(knob)
+            .into_any_element(),
+    };
     let mut el = div()
         .id(sid(id))
         .w(px(48.))
