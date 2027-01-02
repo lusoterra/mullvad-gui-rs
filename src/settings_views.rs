@@ -136,8 +136,12 @@ impl MullvadApp {
 
     pub fn interface_settings_view(&mut self, cx: &mut Context<Self>) -> Div {
         let mut children: Vec<AnyElement> = Vec::new();
+        children.extend(self.with_banner(Vec::new()));
         let notif = self.gui.enable_system_notifications;
-        children.push(
+        let mono = self.gui.monochromatic_icon;
+        let animate = self.gui.animate_map;
+        let start_min = self.gui.start_minimized;
+        children.push(nav_group(vec![
             toggle_row(
                 cx,
                 "ui-notifications",
@@ -152,10 +156,6 @@ impl MullvadApp {
                 }),
             )
             .into_any_element(),
-        );
-        children.push(divider().into_any_element());
-        let mono = self.gui.monochromatic_icon;
-        children.push(
             toggle_row(
                 cx,
                 "ui-mono-icon",
@@ -171,10 +171,6 @@ impl MullvadApp {
                 }),
             )
             .into_any_element(),
-        );
-        children.push(divider().into_any_element());
-        let animate = self.gui.animate_map;
-        children.push(
             toggle_row(
                 cx,
                 "ui-animate-map",
@@ -189,10 +185,6 @@ impl MullvadApp {
                 }),
             )
             .into_any_element(),
-        );
-        children.push(divider().into_any_element());
-        let start_min = self.gui.start_minimized;
-        children.push(
             toggle_row(
                 cx,
                 "ui-start-min",
@@ -207,9 +199,6 @@ impl MullvadApp {
                 }),
             )
             .into_any_element(),
-        );
-        children.push(divider().into_any_element());
-        children.push(
             nav_row(
                 cx,
                 "ui-language",
@@ -219,7 +208,7 @@ impl MullvadApp {
                 Screen::Language,
             )
             .into_any_element(),
-        );
+        ]));
         children.push(div().h(px(12.)).into_any_element());
         children.push(
             small_text(
@@ -228,7 +217,6 @@ impl MullvadApp {
             )
             .into_any_element(),
         );
-        children.extend(self.with_banner(Vec::new()));
         self.scaffold(cx, "User interface", children)
     }
 
@@ -293,7 +281,8 @@ impl MullvadApp {
         // Auto-start / auto-connect (Electron semantics)
         children.push(section_title("Startup").into_any_element());
         let autostart = self.autostart;
-        children.push(
+        let gui_auto = self.gui.auto_connect;
+        children.push(nav_group(vec![
             toggle_row(
                 cx,
                 "vpn-autostart",
@@ -308,10 +297,6 @@ impl MullvadApp {
                 }),
             )
             .into_any_element(),
-        );
-        children.push(divider().into_any_element());
-        let gui_auto = self.gui.auto_connect;
-        children.push(
             toggle_row(
                 cx,
                 "vpn-autoconnect",
@@ -327,12 +312,11 @@ impl MullvadApp {
                 }),
             )
             .into_any_element(),
-        );
+        ]));
 
         children.push(section_title("Network").into_any_element());
         let allow_lan = s.allow_lan;
-        children.push(
-            toggle_row(
+        children.push(nav_group(vec![toggle_row(
                 cx,
                 "vpn-lan",
                 "Allow LAN",
@@ -349,8 +333,7 @@ impl MullvadApp {
                 }),
             )
             .into_any_element(),
-        );
-        children.push(divider().into_any_element());
+        ]));
 
         // DNS content blockers
         children.push(section_title(&self.tr("DNS content blockers")).into_any_element());
@@ -383,9 +366,10 @@ impl MullvadApp {
                 dns.default_options.block_social_media,
             ),
         ];
+        let mut blocker_rows: Vec<AnyElement> = Vec::new();
         for (key, label, value) in blockers {
             let key_s = key.to_string();
-            children.push(
+            blocker_rows.push(
                 toggle_row(
                     cx,
                     &format!("dns-{key}"),
@@ -430,6 +414,8 @@ impl MullvadApp {
                 .into_any_element(),
             );
         }
+
+        children.push(nav_group(blocker_rows));
 
         // Custom DNS
         children.push(section_title("Custom DNS server").into_any_element());
@@ -539,7 +525,8 @@ impl MullvadApp {
 
         children.push(section_title("Security & privacy").into_any_element());
         let lockdown = s.lockdown_mode;
-        children.push(
+        let qr_on = s.tunnel_options.wireguard.quantum_resistant == QuantumResistantState::On;
+        children.push(nav_group(vec![
             toggle_row(
                 cx,
                 "vpn-lockdown",
@@ -557,10 +544,6 @@ impl MullvadApp {
                 }),
             )
             .into_any_element(),
-        );
-        children.push(divider().into_any_element());
-        let qr_on = s.tunnel_options.wireguard.quantum_resistant == QuantumResistantState::On;
-        children.push(
             toggle_row(
                 cx,
                 "vpn-qr",
@@ -587,9 +570,6 @@ impl MullvadApp {
                 }),
             )
             .into_any_element(),
-        );
-        children.push(divider().into_any_element());
-        children.push(
             nav_row(
                 cx,
                 "vpn-killswitch",
@@ -599,9 +579,6 @@ impl MullvadApp {
                 Screen::KillSwitch,
             )
             .into_any_element(),
-        );
-        children.push(divider().into_any_element());
-        children.push(
             nav_row(
                 cx,
                 "vpn-anti",
@@ -611,12 +588,11 @@ impl MullvadApp {
                 Screen::AntiCensorship,
             )
             .into_any_element(),
-        );
+        ]));
 
         children.push(section_title("WireGuard").into_any_element());
         let ipv6_on = s.tunnel_options.generic.enable_ipv6;
-        children.push(
-            toggle_row(
+        children.push(nav_group(vec![toggle_row(
                 cx,
                 "vpn-ipv6",
                 "Enable IPv6",
@@ -637,8 +613,7 @@ impl MullvadApp {
                 }),
             )
             .into_any_element(),
-        );
-        children.push(divider().into_any_element());
+        ]));
         // IP version radio
         children.push(
             div()
@@ -658,13 +633,14 @@ impl MullvadApp {
             (Some(IpVersion::V4), "IPv4"),
             (Some(IpVersion::V6), "IPv6"),
         ];
+        let mut ipv_rows: Vec<AnyElement> = Vec::new();
         for (value, label) in ipv_options {
             let selected = match (&ipv, value) {
                 (Some(Constraint::Any), None) => true,
                 (Some(Constraint::Only(v)), Some(w)) => *v == w,
                 _ => false,
             };
-            children.push(
+            ipv_rows.push(
                 radio_row(
                     cx,
                     &format!("ipv-{label}"),
@@ -686,6 +662,7 @@ impl MullvadApp {
                 .into_any_element(),
             );
         }
+        children.push(nav_group(ipv_rows));
         // MTU
         children.push(div().h(px(8.)).into_any_element());
         children.push(
@@ -818,7 +795,8 @@ impl MullvadApp {
         );
 
         children.push(section_title("Advanced").into_any_element());
-        children.push(
+        let userspace = s.tunnel_options.wireguard.userspace;
+        children.push(nav_group(vec![
             nav_row(
                 cx,
                 "vpn-server-override",
@@ -828,9 +806,6 @@ impl MullvadApp {
                 Screen::SettingsImport,
             )
             .into_any_element(),
-        );
-        let userspace = s.tunnel_options.wireguard.userspace;
-        children.push(
             toggle_row(
                 cx,
                 "vpn-userspace-toggle",
@@ -852,7 +827,7 @@ impl MullvadApp {
                 }),
             )
             .into_any_element(),
-        );
+        ]));
 
         self.scaffold(cx, &self.tr("VPN settings"), children)
     }
@@ -874,27 +849,22 @@ impl MullvadApp {
                 .w_full()
                 .child(img("images/multihop-illustration.svg").w_full().h(px(110.)))
                 .into_any_element(),
-            small_text(
-                "Multihop routes your traffic into one WireGuard server and out another,                  making it harder to trace. This results in increased latency but                  increases anonymity online.",
-            )
+            body_text(self.tr(
+                "Multihop routes your traffic into one WireGuard server and out another, \
+                 making it harder to trace. This results in increased latency but increases \
+                 anonymity online.",
+            ))
             .into_any_element(),
-            div()
-                .w_full()
-                .rounded(px(8.))
-                .bg(rgb(BLUE_20))
-                .px(px(16.))
-                .py(px(14.))
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .child(
-                    div()
-                        .text_size(px(15.))
-                        .text_color(rgb(WHITE))
-                        .child(self.tr("Enable")),
-                )
-                .child(switch(
+            div().h(px(10.)).into_any_element(),
+        ];
+        // One contiguous card (official style): Enable switch, then the
+        // entry rows with inset dividers instead of bare rows floating
+        // on the page background at low contrast.
+        children.push(nav_group(vec![
+            setting_row(
+                "multihop-enable-row",
+                row_label(&self.tr("Enable"), None),
+                switch(
                     cx,
                     "multihop-enable",
                     enabled,
@@ -911,8 +881,11 @@ impl MullvadApp {
                         });
                         cx.notify();
                     }),
-                ))
-                .into_any_element(),
+                ),
+                None,
+                cx,
+            )
+            .into_any_element(),
             setting_row(
                 "multihop-entry-location",
                 row_label("Entry location", None),
@@ -945,7 +918,7 @@ impl MullvadApp {
                 cx,
             )
             .into_any_element(),
-        ];
+        ]));
         children.extend(self.with_banner(Vec::new()));
         self.scaffold(cx, &self.tr("Multihop"), children)
     }

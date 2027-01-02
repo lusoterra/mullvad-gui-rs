@@ -2026,10 +2026,11 @@ impl MullvadApp {
         if providers.is_empty() {
             children.push(small_text("Loading providers…").into_any_element());
         }
+        let mut provider_rows: Vec<AnyElement> = Vec::new();
         for provider in providers {
             let checked = self.filter_providers.contains(&provider);
             let p = provider.clone();
-            children.push(
+            provider_rows.push(
                 toggle_row(
                     cx,
                     &format!("prov-{provider}"),
@@ -2050,6 +2051,7 @@ impl MullvadApp {
             );
         }
 
+        children.push(nav_group(provider_rows));
         children.push(div().h(px(12.)).into_any_element());
         children.push(
             button(
