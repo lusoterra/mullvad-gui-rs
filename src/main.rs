@@ -98,6 +98,8 @@ pub struct WindowCache {
     screen: app::Screen,
     offline_location: Option<(f64, f64)>,
     feature_indicators: Option<mullvad_types::features::FeatureIndicators>,
+    map_center: (f64, f64, f64),
+    goal: (f64, f64, f64),
 }
 
 /// Append a line to `$XDG_RUNTIME_DIR/mullvad-gui-rs.log` (also stderr):
@@ -394,6 +396,8 @@ impl WindowCache {
         screen: app::Screen,
         offline_location: Option<(f64, f64)>,
         feature_indicators: Option<mullvad_types::features::FeatureIndicators>,
+        map_center: (f64, f64, f64),
+        goal: (f64, f64, f64),
     ) -> Self {
         Self {
             tunnel_state,
@@ -402,6 +406,8 @@ impl WindowCache {
             screen,
             offline_location,
             feature_indicators,
+            map_center,
+            goal,
         }
     }
 }
@@ -569,6 +575,18 @@ fn open_main_window(cx: &mut App) {
                 this.feature_indicators = c.feature_indicators;
                 this.tray_frame = this.tray_target_frame();
                 this.window_visible = true;
+                // Camera + transition state are part of the snapshot:
+                // without them a reopened window landed on the default
+                // 0,0 view and replayed the Launch intro slide while
+                // the "Connecting to Mullvad..." screen showed.
+                this.map_center_lat = c.map_center.0;
+                this.map_center_lon = c.map_center.1;
+                this.map_zoom = c.map_center.2;
+                this.goal_lat = c.goal.0;
+                this.goal_lon = c.goal.1;
+                this.goal_zoom = c.goal.2;
+                this.map_anim = None;
+                this.nav_prev = None;
             });
             let mut st = state_for_builder.lock().unwrap();
             st.tunnel_state = cache_ts;

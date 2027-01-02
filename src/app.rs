@@ -31,7 +31,7 @@ use crate::textinput::TextInput;
 use crate::theme::*;
 use crate::tray::{TrayAction, TrayIconState, TrayState};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Screen {
     Launch,
     Login,
@@ -146,6 +146,9 @@ pub struct MullvadApp {
     pub screen: Screen,
     pub history: Vec<Screen>,
     pub scroll: ScrollHandle,
+    /// Scroll offsets remembered per screen, restored when navigating
+    /// back (returning to a scrolled list must not jump to the top).
+    pub scroll_memory: std::collections::HashMap<Screen, Point<Pixels>>,
 
     // Daemon state (source of truth lives in the daemon; these mirror it).
     pub daemon_connected: bool,
@@ -251,6 +254,12 @@ pub struct MullvadApp {
     /// strip while true, unless panel_hold was clicked.
     pub map_hover: bool,
     pub panel_hold: bool,
+    /// Cursor rests on the connection panel itself: keep it expanded
+    /// even though the map is being hovered.
+    pub panel_hover: bool,
+    /// Map-area bounds left the window (cursor outside): panel state
+    /// stays as it was instead of springing back to expanded.
+    pub map_left_window: bool,
     pub panel_bounds: Option<Bounds<Pixels>>,
     /// City lat/lon currently under the cursor (marker grows + pointer
     /// cursor); widened hitbox vs. the drawn dot.
@@ -334,6 +343,7 @@ impl MullvadApp {
             screen: Screen::Launch,
             history: Vec::new(),
             scroll: ScrollHandle::default(),
+            scroll_memory: std::collections::HashMap::new(),
             daemon_connected: false,
             ever_connected: false,
             daemon_status: "Connecting to the Mullvad daemon…".into(),
@@ -408,6 +418,8 @@ impl MullvadApp {
             last_map_use: Instant::now(),
             map_hover: false,
             panel_hold: false,
+            panel_hover: false,
+            map_left_window: false,
             panel_bounds: None,
             hover_city: None,
             hover_tooltip: None,
@@ -485,10 +497,10 @@ impl MullvadApp {
             None
         };
         if target != self.screen {
+            self.save_scroll();
             self.history.push(self.screen.clone());
             self.screen = target;
-            self.scroll = ScrollHandle::default();
-            self.smooth_scroll_target = None;
+            self.restore_scroll();
         }
         self.banner = None;
         self.on_enter_screen(cx);
@@ -506,6 +518,7 @@ impl MullvadApp {
         };
         self.screen = target;
         self.history.clear();
+        self.save_scroll();
         self.scroll = ScrollHandle::default();
         self.smooth_scroll_target = None;
         self.on_enter_screen(cx);
@@ -527,12 +540,30 @@ impl MullvadApp {
         } else {
             None
         };
+        self.save_scroll();
         self.screen = target;
-        self.scroll = ScrollHandle::default();
-        self.smooth_scroll_target = None;
+        self.restore_scroll();
         self.banner = None;
         self.on_enter_screen(cx);
         cx.notify();
+    }
+
+    /// Remember the current page scroll offset for this screen.
+    fn save_scroll(&mut self) {
+        let off = self.scroll.offset();
+        if off.y != px(0.) || self.scroll_memory.contains_key(&self.screen) {
+            self.scroll_memory.insert(self.screen.clone(), off);
+        }
+    }
+
+    /// Restore the scroll offset remembered for the current screen
+    /// (fresh places start at the top).
+    fn restore_scroll(&mut self) {
+        self.scroll = ScrollHandle::default();
+        self.smooth_scroll_target = None;
+        if let Some(off) = self.scroll_memory.get(&self.screen) {
+            self.scroll.set_offset(*off);
+        }
     }
 
     fn on_enter_screen(&mut self, cx: &mut Context<Self>) {
@@ -789,19 +820,19 @@ impl MullvadApp {
     ) -> Option<(std::sync::Arc<gpui::RenderImage>, (f32, f32, f32, f32))> {
         let map = self.map_bounds?;
         let panel = self.panel_bounds?;
-        let x = f32::from(panel.left() - map.left()).max(0.0);
-        let y = f32::from(panel.top() - map.top()).max(0.0);
-        let w = f32::from(panel.size.width);
-        let h = f32::from(panel.size.height);
+        // Integer-quantized rect: blur content and draw rect must move
+        // in lockstep in whole pixels, otherwise the fractional draw
+        // offset smears the blur against the card (the "separate
+        // things" lag look) and the 0.5px key quantization churned
+        // recomputes mid-animation.
+        let x = (f32::from(panel.left() - map.left()).max(0.0)).round();
+        let y = (f32::from(panel.top() - map.top()).max(0.0)).round();
+        let w = f32::from(panel.size.width).round();
+        let h = f32::from(panel.size.height).round();
         if w < 8.0 || h < 8.0 {
             return None;
         }
-        let key = [
-            (x * 2.0) as i64,
-            (y * 2.0) as i64,
-            (w * 2.0) as i64,
-            (h * 2.0) as i64,
-        ];
+        let key = [x as i64, y as i64, w as i64, h as i64];
         let gkey = self.globe_cache.as_ref().map(|(k, _)| k.clone())?;
         if let Some((k, r, img)) = &self.panel_blur_cache
             && *k == gkey
@@ -1050,7 +1081,7 @@ impl MullvadApp {
                     old_cam.unproject(ev.position, b, crate::map::CENTER_Y_FRAC),
                     new_cam.unproject(ev.position, b, crate::map::CENTER_Y_FRAC),
                 ) {
-                    self.goal_lat = (clat + (p.0 - q.0)).clamp(-85.0, 85.0);
+                    self.goal_lat = (clat + (p.0 - q.0)).clamp(-62.0, 78.0);
                     let dlon = ((p.1 - q.1 + 540.0) % 360.0) - 180.0;
                     self.goal_lon = clon + dlon;
                 }
@@ -1094,12 +1125,28 @@ impl MullvadApp {
         if in_map {
             self.touch_map();
         }
-        let hover = in_map && !contains(self.panel_bounds);
+        let on_panel = contains(self.panel_bounds);
+        let hover = in_map && !on_panel;
+        let mut panel_changed = false;
+        if on_panel != self.panel_hover {
+            self.panel_hover = on_panel;
+            panel_changed = true;
+        }
         if hover != self.map_hover {
             self.map_hover = hover;
-            if !in_map {
-                self.panel_hold = false;
-            }
+            panel_changed = true;
+        }
+        if !in_map && !self.map_left_window {
+            // Cursor left the map/window: freeze the panel as it is.
+            // (panel_hold persists across this - only a strip click
+            // or a map-hover entry clears it.)
+            self.map_left_window = true;
+            panel_changed = true;
+        } else if in_map && self.map_left_window {
+            self.map_left_window = false;
+            panel_changed = true;
+        }
+        if panel_changed {
             cx.notify();
         }
         // Marker hover (not while dragging): grow the dot under the
@@ -1148,7 +1195,10 @@ impl MullvadApp {
                     crate::globe::dist_for_zoom(self.map_zoom),
                 );
                 let (lat, lon) = crate::globe::vec3_to_lat_lon(rotated);
-                self.map_center_lat = lat.clamp(-85.0, 85.0);
+                // Lock the poles off-screen: nothing lives above
+                // ~80N or below ~62S, so dragging there only ever
+                // showed empty ocean.
+                self.map_center_lat = lat.clamp(-62.0, 78.0);
                 self.map_center_lon = lon;
                 self.sync_goal();
             }
@@ -1501,6 +1551,8 @@ impl MullvadApp {
                 self.screen.clone(),
                 self.offline_location,
                 self.feature_indicators.clone(),
+                (self.map_center_lat, self.map_center_lon, self.map_zoom),
+                (self.goal_lat, self.goal_lon, self.goal_zoom),
             ),
         );
         crate::hide_main_window(cx);
@@ -2093,7 +2145,6 @@ impl gpui::Render for MullvadApp {
                     .absolute()
                     .inset_0()
                     .m(px(WINDOW_FRAME))
-                    .rounded(px(12.))
                     .border_1()
                     .border_color(a(WHITE, 0.18))
                     .shadow_lg()

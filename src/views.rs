@@ -887,7 +887,14 @@ impl MullvadApp {
             _ => String::new(),
         };
 
-        let minimized = self.map_hover && !self.panel_hold;
+        // Panel sizes: fully expanded only while the cursor rests on
+        // the panel itself (or was clicked open and held). Hovering
+        // the map shrinks to the strip; leaving the window keeps the
+        // last state instead of springing back open.
+        let minimized = !self.map_left_window
+            && self.map_hover
+            && !self.panel_hold
+            && !self.panel_hover;
         let mut panel_children: Vec<AnyElement> = vec![];
         if minimized {
             // Thin strip while hovering the map: status + location +
@@ -1342,12 +1349,23 @@ impl MullvadApp {
         let blur_el = self
             .panel_blur(&frame, dev_w, dev_h)
             .map(|(bimg, (bx, by, bw, bh))| {
+                // Clamp the draw rect into the map area in whole
+                // pixels: an overflowed rect got clipped by the
+                // overflow_hidden map container at a fractional
+                // offset, detaching the blur from the card edge.
+                let (bw2, bh2, bx2, by2) = {
+                    let avail_w = f32::from(bounds.size.width);
+                    let avail_h = f32::from(bounds.size.height);
+                    let bw2 = bw.min((avail_w - bx).max(1.0));
+                    let bh2 = bh.min((avail_h - by).max(1.0));
+                    (bw2, bh2, bx.min(avail_w - bw2), by.min(avail_h - bh2))
+                };
                 div()
                     .absolute()
-                    .left(px(bx))
-                    .top(px(by))
-                    .w(px(bw))
-                    .h(px(bh))
+                    .left(px(bx2))
+                    .top(px(by2))
+                    .w(px(bw2))
+                    .h(px(bh2))
                     .child(
                         img(bimg)
                             .w_full()
