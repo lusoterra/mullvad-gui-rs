@@ -816,8 +816,8 @@ impl MullvadApp {
         let dy = (y * sy).floor().max(0.0) as u32;
         let dw = ((w * sx).ceil() as u32).min(dev_w.saturating_sub(dx)).max(8);
         let dh = ((h * sy).ceil() as u32).min(dev_h.saturating_sub(dy)).max(8);
-        // 12 logical px panel corner radius, at small resolution.
-        let radius = (12.0 * sx / 4.0).max(2.0);
+        // 12 logical px panel corner radius, at the 1/8 small resolution.
+        let radius = (12.0 * sx / 8.0).max(1.5);
         let (bw, bh, bgra) =
             crate::globe::blur_region_bgra(bytes, dev_w, dev_h, dx, dy, dw, dh, radius)?;
         let img = crate::globe::render_image(bw, bh, bgra);

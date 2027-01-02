@@ -330,42 +330,6 @@ fn land_texture() -> &'static LandTexture {
     })
 }
 
-/// Bilinear sample of the land texture at fractional texel coords.
-/// Returns (r, g, b, a) with a=255 on land, 0 on ocean (edge-AA between).
-fn sample_land(tex: &LandTexture, u: f32, v: f32) -> (f32, f32, f32, f32) {
-    let tw = tex.w as f32;
-    let th = tex.h as f32;
-    // Wrap in u (antimeridian), clamp in v (poles).
-    let x = u.rem_euclid(tw);
-    let y = v.clamp(0.0, th - 1.0);
-    let x0 = x.floor() as u32;
-    let y0 = y.floor() as u32;
-    let x1 = (x0 + 1) % tex.w;
-    let y1 = (y0 + 1).min(tex.h - 1);
-    let fx = x - x0 as f32;
-    let fy = y - y0 as f32;
-    let px = |xx: u32, yy: u32| -> [f32; 4] {
-        let i = ((yy * tex.w + xx) * 4) as usize;
-        [
-            tex.rgba[i] as f32,
-            tex.rgba[i + 1] as f32,
-            tex.rgba[i + 2] as f32,
-            tex.rgba[i + 3] as f32,
-        ]
-    };
-    let c00 = px(x0, y0);
-    let c10 = px(x1, y0);
-    let c01 = px(x0, y1);
-    let c11 = px(x1, y1);
-    let mut out = [0.0f32; 4];
-    for i in 0..4 {
-        let top = c00[i] * (1.0 - fx) + c10[i] * fx;
-        let bot = c01[i] * (1.0 - fx) + c11[i] * fx;
-        out[i] = top * (1.0 - fy) + bot * fy;
-    }
-    (out[0], out[1], out[2], out[3])
-}
-
 // Official desktop globe colors (3dmap.ts):
 // land [0.16, 0.302, 0.45] = #294D73, ocean [0.098, 0.18, 0.271] = #192E45,
 // space [10, 25, 35] = #0A1923 (theme::SPACE).
@@ -410,44 +374,127 @@ pub fn render_globe(
         .sub(right.scale(0.30))
         .normalized();
 
-    let step = 1.0 / focal;
+    #[derive(Clone, Copy)]
+    struct Band {
+        x_lo: i32,
+        x_hi: i32,
+        row_stride: usize,
+        cam_pos: Vec3,
+        fwd: Vec3,
+        right: Vec3,
+        up: Vec3,
+        focal: f32,
+        pp: Point<Pixels>,
+        disc_r: f32,
+        light: Vec3,
+    }
+
+    let band = Band {
+        x_lo,
+        x_hi,
+        row_stride: width as usize * 4,
+        cam_pos,
+        fwd,
+        right,
+        up,
+        focal,
+        pp,
+        disc_r,
+        light,
+    };
     let cc = cam_pos.dot(cam_pos) - 1.0;
-    for py in y_lo..=y_hi {
-        let ny = -(py as f32 + 0.5 - f32::from(pp.y)) / focal;
-        let row_dir = fwd.add(up.scale(ny));
-        let mut dir = row_dir.add(right.scale(-f32::from(pp.x) / focal + (x_lo as f32 + 0.5) * step));
-        for px_x in x_lo..=x_hi {
-            // Ray-sphere intersection (unnormalized dir is fine here).
-            let a = dir.dot(dir);
-            let b = cam_pos.dot(dir);
-            let disc = b * b - a * cc;
-            if disc >= 0.0 {
-                let t = (-b - disc.sqrt()) / a;
-                if t > 0.0 {
-                    let p = cam_pos.add(dir.scale(t)); // unit sphere point
-                    let lat = p.y.clamp(-1.0, 1.0).asin().to_degrees();
-                    let lon = p.x.atan2(p.z).to_degrees();
-                    let u = (lon + 180.0) / 360.0 * tex.w as f32 - 0.5;
-                    let v = (90.0 - lat) / 180.0 * tex.h as f32 - 0.5;
-                    let (lr, lg, lb, la) = sample_land(tex, u, v);
-                    // Smoothstep the land alpha so coasts stay crisp
-                    // instead of bilinearly smeared.
-                    let lf = la / 255.0;
-                    let land_frac = lf * lf * (3.0 - 2.0 * lf);
-                    let diffuse = p.dot(light).clamp(0.0, 1.0);
-                    let shade = 0.90 + 0.10 * diffuse;
-                    let r = (OCEAN.0 * (1.0 - land_frac) + lr * land_frac) * shade;
-                    let g = (OCEAN.1 * (1.0 - land_frac) + lg * land_frac) * shade;
-                    let bl = (OCEAN.2 * (1.0 - land_frac) + lb * land_frac) * shade;
-                    let i = ((py as u32 * width + px_x as u32) * 4) as usize;
-                    buf[i] = bl.clamp(0.0, 255.0) as u8;
-                    buf[i + 1] = g.clamp(0.0, 255.0) as u8;
-                    buf[i + 2] = r.clamp(0.0, 255.0) as u8;
-                    buf[i + 3] = 255;
-                }
+    let step_vec = right.scale(1.0 / focal);
+    let render_band = move |out: &mut [u8], first_py: i32, tex: &LandTexture| {
+        let tw = tex.w as i32;
+        let th = tex.h as i32;
+        for (row, chunk) in out.chunks_exact_mut(band.row_stride).enumerate() {
+            let py = first_py + row as i32;
+            let dy = py as f32 + 0.5 - f32::from(band.pp.y);
+            // Only the part of the row inside the disc circle can hit.
+            let dx_max = (band.disc_r * band.disc_r - dy * dy).max(0.0).sqrt();
+            let xs = (((f32::from(band.pp.x) - dx_max).ceil() as i32).max(band.x_lo))
+                .min(band.x_hi + 1);
+            let xe = (((f32::from(band.pp.x) + dx_max).floor() as i32).min(band.x_hi))
+                .max(band.x_lo - 1);
+            if xe < xs {
+                continue;
             }
-            dir = dir.add(right.scale(step));
+            let ny = -dy / band.focal;
+            let mut dir = band
+                .fwd
+                .add(band.up.scale(ny))
+                .add(band.right.scale((xs as f32 + 0.5 - f32::from(band.pp.x)) / band.focal));
+            for px_x in xs..=xe {
+                let a = dir.dot(dir);
+                let b = band.cam_pos.dot(dir);
+                let disc = b * b - a * cc;
+                if disc >= 0.0 {
+                    let t = (-b - disc.sqrt()) / a;
+                    if t > 0.0 {
+                        let p = band.cam_pos.add(dir.scale(t)); // unit sphere point
+                        let lat = p.y.clamp(-1.0, 1.0).asin().to_degrees();
+                        let lon = p.x.atan2(p.z).to_degrees();
+                        // Nearest texel: the texture (2880px) is far
+                        // higher-res than the screen disc at normal
+                        // zooms, and the vector coast stroke keeps
+                        // edges crisp - bilinear sampling cost several
+                        // times more per pixel for no visible gain.
+                        let mut ix = (((lon + 180.0) / 360.0 * tw as f32).round() as i32) % tw;
+                        if ix < 0 {
+                            ix += tw;
+                        }
+                        let iy = (((90.0 - lat) / 180.0 * th as f32).round() as i32)
+                            .clamp(0, th - 1);
+                        let ti = ((iy * tw + ix) * 4) as usize;
+                        let (lr, lg, lb, la) = (
+                            tex.rgba[ti] as f32,
+                            tex.rgba[ti + 1] as f32,
+                            tex.rgba[ti + 2] as f32,
+                            tex.rgba[ti + 3] as f32,
+                        );
+                        let diffuse = p.dot(band.light).clamp(0.0, 1.0);
+                        let shade = 0.90 + 0.10 * diffuse;
+                        let i = ((px_x as u32) * 4) as usize;
+                        if la > 127.0 {
+                            chunk[i] = (lb * shade).clamp(0.0, 255.0) as u8;
+                            chunk[i + 1] = (lg * shade).clamp(0.0, 255.0) as u8;
+                            chunk[i + 2] = (lr * shade).clamp(0.0, 255.0) as u8;
+                            chunk[i + 3] = 255;
+                        } else {
+                            chunk[i] = (OCEAN.2 * shade).clamp(0.0, 255.0) as u8;
+                            chunk[i + 1] = (OCEAN.1 * shade).clamp(0.0, 255.0) as u8;
+                            chunk[i + 2] = (OCEAN.0 * shade).clamp(0.0, 255.0) as u8;
+                            chunk[i + 3] = 255;
+                        }
+                    }
+                }
+                dir = dir.add(step_vec);
+            }
         }
+    };
+
+    let y0 = y_lo as usize;
+    let y1 = (y_hi + 1) as usize;
+    let total_px = width as usize * (y1 - y0);
+    let n_bands = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+        .min(8);
+    if n_bands <= 1 || total_px < 60_000 {
+        let (head, _) = buf.split_at_mut(y1 * band.row_stride);
+        let out = &mut head[y0 * band.row_stride..];
+        render_band(out, y_lo, tex);
+    } else {
+        let band_rows = ((y1 - y0) + n_bands - 1) / n_bands;
+        let (head, _) = buf.split_at_mut(y1 * band.row_stride);
+        let region = &mut head[y0 * band.row_stride..];
+        std::thread::scope(|scope| {
+            for (i, chunk) in region.chunks_mut(band_rows * band.row_stride).enumerate() {
+                let first_py = y_lo + (i * band_rows) as i32;
+                let render_band = &render_band;
+                scope.spawn(move || render_band(chunk, first_py, tex));
+            }
+        });
     }
     buf
 }
@@ -470,20 +517,21 @@ pub fn blur_region_bgra(
     if w < 8 || h < 8 || x + w > sw || y + h > sh || sw == 0 || sh == 0 {
         return None;
     }
-    let dw = (w / 4).max(2);
-    let dh = (h / 4).max(2);
-    // Box downsample.
+    // 1/8 resolution, sampling a 2x2 block per output cell: the result
+    // is box-blurred and upscaled anyway, so a full-area average per
+    // cell bought nothing but latency (the panel blur visibly lagged
+    // the globe while this ran on the UI thread every moving frame).
+    let dw = (w / 8).max(2);
+    let dh = (h / 8).max(2);
     let mut small = vec![0u8; (dw * dh * 4) as usize];
     for sy in 0..dh {
-        let y0 = y + sy * h / dh;
-        let y1 = (y + (sy + 1) * h / dh).max(y0 + 1).min(y + h);
+        let cy = y + (sy * h / dh).min(h - 1);
         for sx in 0..dw {
-            let x0 = x + sx * w / dw;
-            let x1 = (x + (sx + 1) * w / dw).max(x0 + 1).min(x + w);
+            let cx = x + (sx * w / dw).min(w - 1);
             let (mut r, mut g, mut b) = (0u32, 0u32, 0u32);
             let mut n = 0u32;
-            for yy in y0..y1 {
-                for xx in x0..x1 {
+            for yy in cy..(cy + 2).min(y + h) {
+                for xx in cx..(cx + 2).min(x + w) {
                     let i = ((yy * sw + xx) * 4) as usize;
                     b += src[i] as u32;
                     g += src[i + 1] as u32;
@@ -491,6 +539,7 @@ pub fn blur_region_bgra(
                     n += 1;
                 }
             }
+            let n = n.max(1);
             let o = ((sy * dw + sx) * 4) as usize;
             small[o] = (b / n) as u8;
             small[o + 1] = (g / n) as u8;
@@ -498,61 +547,43 @@ pub fn blur_region_bgra(
             small[o + 3] = 255;
         }
     }
-    // Separable box blur, two passes each way (small-res, so the naive
-    // O(n*rad) loops are negligible).
-    let rad = 3i32;
-    let blur_pass = |src: &mut Vec<u8>| {
-        for _ in 0..2 {
-            // horizontal
-            let mut out = src.clone();
+    // Separable box blur at the tiny resolution (radius 2, two passes
+    // gives a soft Gaussian-ish kernel ~32 full-res px wide).
+    let rad = 2i32;
+    for _ in 0..2 {
+        for horizontal in [true, false] {
+            let src_small = std::mem::take(&mut small);
+            let mut out = src_small.clone();
             for yy in 0..dh {
                 for xx in 0..dw {
                     let (mut b, mut g, mut r, mut n) = (0u32, 0u32, 0u32, 0u32);
                     for k in -rad..=rad {
-                        let xs = (xx as i32 + k).clamp(0, dw as i32 - 1) as u32;
-                        let i = ((yy * dw + xs) * 4) as usize;
-                        b += src[i] as u32;
-                        g += src[i + 1] as u32;
-                        r += src[i + 2] as u32;
+                        let (xs, ys) = if horizontal {
+                            (((xx as i32 + k).clamp(0, dw as i32 - 1)) as u32, yy)
+                        } else {
+                            (xx, ((yy as i32 + k).clamp(0, dh as i32 - 1)) as u32)
+                        };
+                        let i = ((ys * dw + xs) * 4) as usize;
+                        b += src_small[i] as u32;
+                        g += src_small[i + 1] as u32;
+                        r += src_small[i + 2] as u32;
                         n += 1;
                     }
                     let o = ((yy * dw + xx) * 4) as usize;
                     out[o] = (b / n) as u8;
                     out[o + 1] = (g / n) as u8;
                     out[o + 2] = (r / n) as u8;
+                    out[o + 3] = 255;
                 }
             }
-            *src = out;
-            // vertical
-            let mut out = src.clone();
-            for yy in 0..dh {
-                for xx in 0..dw {
-                    let (mut b, mut g, mut r, mut n) = (0u32, 0u32, 0u32, 0u32);
-                    for k in -rad..=rad {
-                        let ys = (yy as i32 + k).clamp(0, dh as i32 - 1) as u32;
-                        let i = ((ys * dw + xx) * 4) as usize;
-                        b += src[i] as u32;
-                        g += src[i + 1] as u32;
-                        r += src[i + 2] as u32;
-                        n += 1;
-                    }
-                    let o = ((yy * dw + xx) * 4) as usize;
-                    out[o] = (b / n) as u8;
-                    out[o + 1] = (g / n) as u8;
-                    out[o + 2] = (r / n) as u8;
-                }
-            }
-            *src = out;
+            small = out;
         }
-    };
-    let mut tmp = small;
-    blur_pass(&mut tmp);
+    }
 
     // Rounded-corner alpha so the blur stops exactly at the panel edges.
     let rr = radius.round().max(1.0);
     for sy in 0..dh {
         for sx in 0..dw {
-            // Distance (in small px) outside the rounded rect, if any.
             let fx = sx as f32 + 0.5;
             let fy = sy as f32 + 0.5;
             let near_right = fx > dw as f32 - rr;
@@ -579,11 +610,11 @@ pub fn blur_region_bgra(
             let ddy = fy - cy;
             if ddx * ddx + ddy * ddy > rr * rr {
                 let o = ((sy * dw + sx) * 4 + 3) as usize;
-                tmp[o] = 0;
+                small[o] = 0;
             }
         }
     }
-    Some((dw, dh, tmp))
+    Some((dw, dh, small))
 }
 
 /// Wrap a BGRA frame in a GPUI `RenderImage`.
@@ -710,11 +741,14 @@ pub fn globe_overlay(
               (markers, hops, pulse, hover, camera, center_y_frac): GlobeOverlayState,
               window,
               _cx| {
+            let proj = GlobeProjector::new(&camera, bounds, center_y_frac);
             // Country borders + vector coastlines (crisp at any zoom),
             // under the arcs/markers. Strips whose bounding cap cannot
-            // intersect the visible cap are skipped outright: at default
-            // zoom that removes roughly two thirds of the ~68k points.
-            let proj = GlobeProjector::new(&camera, bounds, center_y_frac);
+            // intersect the visible cap are skipped outright. All runs
+            // of a layer go into ONE batched path (one scene object
+            // instead of hundreds), and points closer than ~1.2px on
+            // screen to the last kept point are decimated away - at
+            // overview zoom most strip points are sub-pixel apart.
             for (strips, caps, width, color, alpha) in [
                 (
                     crate::map::country_borders(),
@@ -731,31 +765,54 @@ pub fn globe_overlay(
                     0.95f32,
                 ),
             ] {
-                // At overview zoom the strips project to sub-pixel
-                // steps; sampling every other point halves the work
-                // with no visible difference.
-                let stride = if camera.dist > 2.2 { 2 } else { 1 };
+                let mut batch = PathBuilder::stroke(width);
+                let mut any = false;
                 for (strip, cap) in strips.iter().zip(caps.iter()) {
                     if !strip_maybe_visible(&proj, cap) {
                         continue;
                     }
                     let mut run: Vec<Point<Pixels>> = Vec::new();
-                    for p in strip.iter().step_by(stride) {
+                    let mut last_kept: Option<Point<Pixels>> = None;
+                    let flush = |batch: &mut PathBuilder, run: &mut Vec<Point<Pixels>>, any: &mut bool| {
+                        if run.len() >= 2 {
+                            batch.move_to(run[0]);
+                            for p in &run[1..] {
+                                batch.line_to(*p);
+                            }
+                            *any = true;
+                        }
+                        run.clear();
+                    };
+                    for p in strip {
                         match proj.project(*p) {
-                            Some(sp) => run.push(sp),
-                            None => {
-                                if run.len() >= 2 {
-                                    crate::map::paint_polyline(
-                                        window, &run, width, color, alpha,
-                                    );
+                            Some(sp) => {
+                                let far_enough = match last_kept {
+                                    None => true,
+                                    Some(l) => {
+                                        let dx = f32::from(sp.x - l.x);
+                                        let dy = f32::from(sp.y - l.y);
+                                        dx * dx + dy * dy >= 1.44
+                                    }
+                                };
+                                if far_enough {
+                                    run.push(sp);
+                                    last_kept = Some(sp);
                                 }
-                                run.clear();
+                            }
+                            None => {
+                                flush(&mut batch, &mut run, &mut any);
+                                last_kept = None;
                             }
                         }
                     }
-                    if run.len() >= 2 {
-                        crate::map::paint_polyline(window, &run, width, color, alpha);
-                    }
+                    flush(&mut batch, &mut run, &mut any);
+                }
+                if any
+                    && let Ok(path) = batch.build()
+                {
+                    let mut col: gpui::Hsla = rgb(color).into();
+                    col.a = alpha;
+                    window.paint_path(path, col);
                 }
             }
 

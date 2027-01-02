@@ -170,8 +170,9 @@ pub(crate) fn paint_marker(
         MarkerKind::City => {
             // Quiet dot: ordinary cities stay subtle so the emphasized
             // markers dominate (official desktop globe shows one marker).
+            // No shadow disc here - a city dot is 2.4px, the shadow was
+            // invisible and cost a path per city per frame.
             let r = px(2.4 * scale);
-            paint_circle(window, shadow_center, r, Some(alpha_col(0x000000, 0.3)), None, None);
             paint_circle(
                 window,
                 center,
@@ -301,28 +302,6 @@ pub fn country_borders() -> &'static [Vec<crate::globe::Vec3>] {
     BORDERS.get_or_init(|| {
         parse_strips(include_bytes!(concat!(env!("OUT_DIR"), "/borders.bin")))
     })
-}
-
-pub(crate) fn paint_polyline(
-    window: &mut gpui::Window,
-    run: &[Point<Pixels>],
-    width: Pixels,
-    color_hex: u32,
-    alpha: f32,
-) {
-    if run.len() < 2 {
-        return;
-    }
-    let mut b = PathBuilder::stroke(width);
-    b.move_to(run[0]);
-    for p in &run[1..] {
-        b.line_to(*p);
-    }
-    if let Ok(path) = b.build() {
-        let mut col: gpui::Hsla = rgb(color_hex).into();
-        col.a = alpha;
-        window.paint_path(path, col);
-    }
 }
 
 /// Invisible full-size canvas whose only job is reporting its bounds

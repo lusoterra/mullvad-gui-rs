@@ -772,18 +772,21 @@ impl MullvadApp {
                 dist: crate::globe::dist_for_zoom(zoom),
             };
             let moving = self.map_anim.is_some() || self.map_drag.is_some();
-            // Supersample: reported scale can lag the compositor's, and
-            // a 1x frame upscaled on HiDPI looks blurry when zoomed in.
+            // Render at the window's device scale when settled, plain
+            // 1x while the camera moves: forcing a minimum 2x here
+            // quadrupled the per-frame raster cost on 1x displays and
+            // made drags/zooms stutter (the reported scale catches up
+            // within a frame or two, so settled frames stay crisp).
             let mut scale = if moving {
-                1.25
+                1.0
             } else {
-                self.window_scale.clamp(1.0, 2.0).max(2.0)
+                self.window_scale.clamp(1.0, 2.0)
             };
             let bw = f32::from(bounds.size.width).max(1.0);
             let bh = f32::from(bounds.size.height).max(1.0);
-            scale = scale.min(1600.0 / bw).min(1600.0 / bh);
-            let dev_w = ((bw * scale) as u32).clamp(1, 1600);
-            let dev_h = ((bh * scale) as u32).clamp(1, 1600);
+            scale = scale.min(1280.0 / bw).min(1280.0 / bh);
+            let dev_w = ((bw * scale) as u32).clamp(1, 1280);
+            let dev_h = ((bh * scale) as u32).clamp(1, 1280);
             let frame = self.globe_frame(camera, dev_w, dev_h);
             let hops = self.connection_hops();
             let map_area = div()
