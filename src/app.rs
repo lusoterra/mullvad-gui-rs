@@ -642,6 +642,39 @@ impl MullvadApp {
         }
     }
 
+    /// Currently selected location constraint for exit or entry.
+    pub fn current_location_for(&self, entry: bool) -> Option<LocationConstraint> {
+        let c = self.relay_constraints()?;
+        let con = if entry {
+            &c.wireguard_constraints.entry_location
+        } else {
+            &c.location
+        };
+        match con {
+            Constraint::Only(l) => Some(l.clone()),
+            Constraint::Any => None,
+        }
+    }
+
+    pub fn is_selected_for(&self, entry: bool, loc: &LocationConstraint) -> bool {
+        self.current_location_for(entry).as_ref() == Some(loc)
+    }
+
+    /// Toggle or set a location's membership in the list being edited.
+    pub fn toggle_list_membership(&mut self, list_id: mullvad_types::custom_list::Id, geo: GeographicLocationConstraint) {
+        if let Some(settings) = self.settings.clone()
+            && let Some(list) = settings.custom_lists.iter().find(|l| l.id() == list_id).cloned()
+        {
+            let mut updated = list;
+            if updated.locations.contains(&geo) {
+                updated.locations.remove(&geo);
+            } else {
+                updated.locations.insert(geo.clone());
+            }
+            self.send(DaemonCmd::UpdateCustomList(updated));
+        }
+    }
+
     pub fn current_account_number(&self) -> Option<String> {
         match &self.device_state {
             DeviceState::LoggedIn(ad) => Some(ad.account_number.to_string()),

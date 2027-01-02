@@ -1433,15 +1433,15 @@ impl MullvadApp {
 
     // ---------- Location selection ----------
 
-    fn current_location_constraint(&self) -> Option<LocationConstraint> {
-        self.relay_constraints().and_then(|c| match &c.location {
-            Constraint::Only(l) => Some(l.clone()),
-            Constraint::Any => None,
-        })
+    /// Whether this row's location is the one currently selected for
+    /// the active (entry/exit) target.
+    fn loc_selected(&self, entry: bool, loc: &LocationConstraint) -> bool {
+        self.is_selected_for(entry, loc)
     }
 
-    fn is_selected(&self, loc: &LocationConstraint) -> bool {
-        self.current_location_constraint().as_ref() == Some(loc)
+    /// Custom-list membership of a geo constraint (for the + toggle).
+    fn geo_in_list(&self, list: &mullvad_types::custom_list::CustomList, geo: &GeographicLocationConstraint) -> bool {
+        list.locations.contains(geo)
     }
 
     pub fn select_location_view(&mut self, cx: &mut Context<Self>) -> Div {
@@ -1449,18 +1449,81 @@ impl MullvadApp {
             .input_text(&self.location_search_input, cx)
             .to_lowercase();
         let editing_list = self.editing_custom_list;
-        let query_active = !search.is_empty();
+        let query = !search.is_empty();
+        let entry_mode = self.picking_entry;
+
+        // DAITA locks the entry side: the toggle stays but selecting
+        // an entry is disabled while DAITA can fall back to multihop.
+        let daita_enabled = self
+            .settings
+            .as_ref()
+            .is_some_and(|s| s.tunnel_options.wireguard.daita.enabled);
+        let daita_direct_only = self.settings.as_ref().is_some_and(|s| {
+            !s.tunnel_options.wireguard.daita.use_multihop_if_necessary
+        });
+        let daita_override = daita_enabled && !daita_direct_only;
 
         let mut children: Vec<AnyElement> = Vec::new();
-        if self.picking_entry {
+
+        // Entry / Exit segmented toggle (official SelectLocationHeader).
+        let seg = |id: &'static str, label: &str, active: bool, cx: &mut Context<MullvadApp>| {
+            div()
+                .id(sid(id))
+                .flex_1()
+                .h(px(36.))
+                .rounded_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(15.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(WHITE))
+                .bg(rgb(if active { GREEN } else { BLUE_20 }))
+                .cursor_pointer()
+                .child(label.to_string())
+                .on_mouse_up(MouseButton::Left, cx.listener(move |this, _, _, cx| {
+                    this.picking_entry = id == "loc-mode-entry";
+                    cx.notify();
+                }))
+                .into_any_element()
+        };
+        children.push(
+            div()
+                .flex()
+                .flex_row()
+                .gap(px(2.))
+                .rounded_full()
+                .bg(rgb(BLUE_10))
+                .child(seg("loc-mode-entry", "Entry", entry_mode, cx))
+                .child(seg("loc-mode-exit", "Exit", !entry_mode, cx))
+                .into_any_element(),
+        );
+        children.push(div().h(px(8.)).into_any_element());
+
+        if entry_mode && daita_override {
             children.push(
-                info_banner(
-                    "Select the multihop entry location. It will be used to reach the exit server.",
-                    "info",
+                body_text(self.tr(
+                    "The entry server for Multihop is currently overridden by DAITA. \
+                     To select an entry server, please first enable “Direct only” or \
+                     disable “DAITA” in the settings.",
+                ))
+                .into_any_element(),
+            );
+            children.push(div().h(px(12.)).into_any_element());
+            children.push(
+                button(
+                    cx,
+                    "loc-open-daita",
+                    "Open DAITA settings",
+                    BtnKind::Primary,
+                    true,
+                    handler(|this, _, cx| this.navigate(Screen::DaitaSettings, cx)),
                 )
                 .into_any_element(),
             );
+            return self.location_scaffold(cx, children);
         }
+
         if self.creating_list {
             children.push(
                 div()
@@ -1472,17 +1535,18 @@ impl MullvadApp {
                     .child(
                         div()
                             .id(sid("create-list-confirm"))
-                            .px(px(12.))
-                            .py(px(8.))
-                            .rounded(px(4.))
+                            .px(px(14.))
+                            .py(px(9.))
+                            .rounded_full()
                             .bg(rgb(GREEN_80))
                             .text_size(px(14.))
+                            .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(WHITE))
                             .cursor_pointer()
                             .child(self.tr("Create"))
                             .on_mouse_up(
                                 MouseButton::Left,
-                                cx.listener(|this, _, _, cx| {
+                                cx.listener(move |this, _, _, cx| {
                                     let name = this
                                         .input_text(&this.custom_list_name_input.clone(), cx)
                                         .trim()
@@ -1500,41 +1564,13 @@ impl MullvadApp {
                     )
                     .into_any_element(),
             );
+            children.push(div().h(px(8.)).into_any_element());
         }
-        children.extend(self.with_banner(Vec::new()));
 
-        // Recents + custom lists (hidden while searching).
-        if !query_active {
-            children.push(section_title("Recent locations").into_any_element());
-            {
-                let recents_enabled = self
-                    .settings
-                    .as_ref()
-                    .and_then(|s| s.recents.clone())
-                    .is_some();
-                children.push(
-                    toggle_row(
-                        cx,
-                        "recents-toggle",
-                        "Save recent locations",
-                        None,
-                        recents_enabled,
-                        true,
-                        handler(|this, _, cx| {
-                            let enabled = this
-                                .settings
-                                .as_ref()
-                                .and_then(|s| s.recents.clone())
-                                .is_some();
-                            this.send(DaemonCmd::SetEnableRecents(!enabled));
-                            cx.notify();
-                        }),
-                    )
-                    .into_any_element(),
-                );
-            }
+        // ---- Recents + custom lists (hidden while searching) ----
+        if !query {
             if let Some(recents) = self.settings.as_ref().and_then(|s| s.recents.clone()) {
-                let entries: Vec<LocationConstraint> = if self.picking_entry {
+                let entries: Vec<LocationConstraint> = if entry_mode {
                     recents
                         .iter()
                         .filter_map(|r| match r {
@@ -1554,146 +1590,350 @@ impl MullvadApp {
                         .collect()
                 };
                 if !entries.is_empty() {
-                    for loc in entries {
+                    // Section header with a fading rule, official style.
+                    children.push(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(10.))
+                            .pb(px(8.))
+                            .child(div().text_size(px(14.)).text_color(rgb(WHITE)).child("Recents"))
+                            .child(div().flex_1().h(px(1.)).bg(a(WHITE, 0.2)))
+                            .into_any_element(),
+                    );
+                    let rec_parent = div()
+                        .w_full()
+                        .rounded(px(8.))
+                        .bg(rgb(BLUE_20))
+                        .px(px(4.))
+                        .py(px(4.))
+                        .flex()
+                        .flex_col();
+                    let mut recs: Vec<AnyElement> = Vec::new();
+                    for (i, loc) in entries.into_iter().enumerate() {
+                        if i > 0 {
+                            recs.push(
+                                div()
+                                    .mx(px(12.))
+                                    .child(divider())
+                                    .into_any_element(),
+                            );
+                        }
                         let label = self.location_label(&loc);
-                        let selected = self.is_selected(&loc);
+                        let selected = self.loc_selected(entry_mode, &loc);
                         let loc_c = loc.clone();
-                        children.push(
-                            self.location_button_row(
-                                cx,
-                                &label,
-                                None,
-                                selected,
-                                move |this, cx| {
-                                    this.set_location_constraint(loc_c.clone());
-                                    this.go_back(cx);
-                                },
-                            )
-                            .into_any_element(),
-                        );
-                    }
-                }
-            }
-
-            if let Some(settings) = &self.settings {
-                if !settings.custom_lists.is_empty() {
-                    children.push(section_title(&self.tr("Custom lists")).into_any_element());
-                    for list in settings.custom_lists.iter() {
-                        let loc = LocationConstraint::CustomList { list_id: list.id() };
-                        let label = format!("{} ({})", list.name, list.locations.len());
-                        let selected = self.is_selected(&loc);
-                        let is_editing = editing_list == Some(list.id());
-                        let id = list.id();
-                        let mut row_children = vec![
-                            (div().flex_1().child(self.location_button_row(
-                                cx,
-                                &label,
-                                None,
-                                selected,
-                                move |this, cx| {
-                                    if this.editing_custom_list == Some(id) {
-                                        this.editing_custom_list = None;
-                                    } else {
-                                        this.set_location_constraint(loc.clone());
-                                        this.go_back(cx);
-                                    }
-                                },
-                            )))
-                            .into_any_element(),
-                        ];
-                        // Edit toggle
-                        row_children.push(
+                        recs.push(
                             div()
-                                .id(sid(&format!("edit-list-{id:?}")))
-                                .px(px(8.))
-                                .py(px(6.))
-                                .text_size(px(13.))
-                                .text_color(if is_editing {
-                                    gpui::Hsla::from(rgb(YELLOW))
-                                } else {
-                                    text_secondary()
-                                })
-                                .cursor_pointer()
-                                .child(if is_editing { "Done" } else { "Edit" })
-                                .on_mouse_up(
-                                    MouseButton::Left,
-                                    cx.listener(move |this, _, _, cx| {
-                                        this.editing_custom_list =
-                                            if this.editing_custom_list == Some(id) {
-                                                None
-                                            } else {
-                                                Some(id)
-                                            };
-                                        cx.notify();
-                                    }),
-                                )
-                                .into_any_element(),
-                        );
-                        // Delete
-                        row_children.push(
-                            div()
-                                .id(sid(&format!("del-list-{id:?}")))
-                                .cursor_pointer()
-                                .child(icon("icon-trash", px(18.)).text_color(text_secondary()))
-                                .on_mouse_up(
-                                    MouseButton::Left,
-                                    cx.listener(move |this, _, _, cx| {
-                                        if this.editing_custom_list == Some(id) {
-                                            this.editing_custom_list = None;
-                                        }
-                                        this.send(DaemonCmd::DeleteCustomList(id));
-                                        cx.notify();
-                                    }),
-                                )
-                                .into_any_element(),
-                        );
-                        children.push(
-                            div()
+                                .id(sid(&format!("loc-recent-{label}")))
+                                .w_full()
                                 .flex()
                                 .flex_row()
                                 .items_center()
-                                .children(row_children)
+                                .gap(px(8.))
+                                .rounded(px(6.))
+                                .hover(|s| s.bg(a(WHITE, 0.04)))
+                                .px(px(12.))
+                                .py(px(12.))
+                                .cursor_pointer()
+                                .child(if selected {
+                                    icon("icon-checkmark", px(18.)).text_color(rgb(GREEN)).into_any_element()
+                                } else {
+                                    div().w(px(18.)).into_any_element()
+                                })
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w(px(0.))
+                                        .truncate()
+                                        .text_size(px(15.))
+                                        .text_color(rgb(if selected { GREEN } else { WHITE }))
+                                        .child(label),
+                                )
+                                .on_mouse_up(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.set_location_constraint(loc_c.clone());
+                                        this.go_back(cx);
+                                    }),
+                                )
                                 .into_any_element(),
                         );
                     }
+                    children.push(rec_parent.children(recs).into_any_element());
+                    children.push(div().h(px(14.)).into_any_element());
                 }
             }
 
             children.push(
                 div()
-                    .id(sid("new-custom-list"))
-                    .py(px(10.))
                     .flex()
                     .flex_row()
-                    .gap(px(8.))
                     .items_center()
-                    .cursor_pointer()
-                    .child(icon("icon-add-circle", px(20.)).text_color(rgb(GREEN)))
+                    .gap(px(10.))
+                    .pb(px(8.))
                     .child(
                         div()
-                            .text_size(px(15.))
+                            .flex_1()
+                            .text_size(px(14.))
                             .text_color(rgb(WHITE))
-                            .child("New custom list"),
+                            .child(self.tr("Custom lists")),
                     )
-                    .on_mouse_up(
-                        MouseButton::Left,
-                        cx.listener(|this, _, _, cx| {
-                            this.creating_list = !this.creating_list;
-                            cx.notify();
-                        }),
+                    .child(
+                        div()
+                            .id(sid("new-custom-list"))
+                            .flex()
+                            .cursor_pointer()
+                            .child(icon("icon-add", px(20.)).text_color(rgb(WHITE)))
+                            .on_mouse_up(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, cx| {
+                                    this.creating_list = !this.creating_list;
+                                    cx.notify();
+                                }),
+                            ),
                     )
                     .into_any_element(),
             );
-            children.push(divider().into_any_element());
+
+            if let Some(settings) = self.settings.clone() {
+                let lists: Vec<_> = settings.custom_lists.iter().cloned().collect();
+                for list in &lists {
+                    let list_id = list.id();
+                    let is_editing = editing_list == Some(list_id);
+                    let expanded = self
+                        .expanded_country
+                        .as_deref()
+                        .is_some_and(|c| c == &format!("__list_{list_id:?}"));
+                    let loc = LocationConstraint::CustomList { list_id };
+                    let selected = self.loc_selected(entry_mode, &loc);
+                    let name_label = list.name.clone();
+                    let exp_id = format!("__list_{list_id:?}");
+                    let chev = div()
+                        .id(sid(&format!("list-expand-{list_id:?}")))
+                        .cursor_pointer()
+                        .child(
+                            icon(
+                                if expanded {
+                                    "icon-chevron-up"
+                                } else {
+                                    "icon-chevron-down"
+                                },
+                                px(20.),
+                            )
+                            .text_color(text_secondary()),
+                        )
+                        .on_mouse_up(MouseButton::Left, {
+                            let exp_id = exp_id.clone();
+                            cx.listener(move |this, _, _, cx| {
+                                this.expanded_country =
+                                    if this.expanded_country.as_deref() == Some(exp_id.as_str()) {
+                                        None
+                                    } else {
+                                        Some(exp_id.clone())
+                                    };
+                                cx.notify();
+                            })
+                        });
+                    let more = div()
+                        .id(sid(&format!("list-more-{list_id:?}")))
+                        .cursor_pointer()
+                        .child(icon("icon-more-horizontal", px(20.)).text_color(text_secondary()))
+                        .on_mouse_up(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, _, cx| {
+                                this.editing_custom_list =
+                                    if this.editing_custom_list == Some(list_id) {
+                                        None
+                                    } else {
+                                        Some(list_id)
+                                    };
+                                cx.notify();
+                            }),
+                        );
+                    let mut header_children: Vec<AnyElement> = vec![
+                        div()
+                            .id(sid(&format!("loc-list-{list_id:?}")))
+                            .flex_1()
+                            .min_w(px(0.))
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(8.))
+                            .rounded(px(6.))
+                            .cursor_pointer()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .truncate()
+                                    .text_size(px(15.))
+                                    .text_color(rgb(if selected { GREEN } else { WHITE }))
+                                    .child(name_label.clone()),
+                            )
+                            .on_mouse_up(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, _, cx| {
+                                    if this.editing_custom_list == Some(list_id) {
+                                        this.editing_custom_list = None;
+                                        cx.notify();
+                                    } else {
+                                        this.set_location_constraint(loc.clone());
+                                        this.go_back(cx);
+                                    }
+                                }),
+                            )
+                            .into_any_element(),
+                        more.into_any_element(),
+                        chev.into_any_element(),
+                    ];
+                    if is_editing {
+                        header_children.push(
+                            div()
+                                .id(sid(&format!("list-del-{list_id:?}")))
+                                .cursor_pointer()
+                                .child(icon("icon-trash", px(18.)).text_color(rgb(RED)))
+                                .on_mouse_up(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.editing_custom_list = None;
+                                        this.send(DaemonCmd::DeleteCustomList(list_id));
+                                        cx.notify();
+                                    }),
+                                )
+                                .into_any_element(),
+                        );
+                    }
+                    let mut card_children: Vec<AnyElement> = vec![div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(6.))
+                        .px(px(12.))
+                        .py(px(12.))
+                        .children(header_children)
+                        .into_any_element()];
+                    if expanded {
+                        card_children.push(
+                            div().mx(px(12.)).child(divider()).into_any_element(),
+                        );
+                        // Members: every geo constraint, grouped by country/city.
+                        let mut members: Vec<AnyElement> = Vec::new();
+                        for geo in list.locations.iter() {
+                            let (cc, ci, host) = match geo {
+                                GeographicLocationConstraint::Country(cc) => {
+                                    (cc.clone(), None, None)
+                                }
+                                GeographicLocationConstraint::City(cc, ci) => {
+                                    (cc.clone(), Some(ci.clone()), None)
+                                }
+                                GeographicLocationConstraint::Hostname(cc, ci, h) => (
+                                    cc.clone(),
+                                    Some(ci.clone()),
+                                    Some(h.to_string()),
+                                ),
+                            };
+                            let label = match (&ci, &host) {
+                                (Some(_), Some(h)) => h.clone(),
+                                (Some(ci2), None) => format!(
+                                    "{}, {}",
+                                    self.city_name(&cc, ci2),
+                                    self.country_name(&cc)
+                                ),
+                                _ => self.country_name(&cc),
+                            };
+                            let label_c = label.clone();
+                            let geo_c = geo.clone();
+                            members.push(
+                                div()
+                                    .w_full()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(8.))
+                                    .px(px(12.))
+                                    .py(px(9.))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w(px(0.))
+                                            .truncate()
+                                            .text_size(px(14.))
+                                            .text_color(rgb(WHITE))
+                                            .child(label_c),
+                                    )
+                                    .child(
+                                        div()
+                                            .id(sid(&format!("list-remove-{list_id:?}-{label}")))
+                                            .cursor_pointer()
+                                            .child(
+                                                icon("icon-remove-circle", px(18.))
+                                                    .text_color(rgb(RED)),
+                                            )
+                                            .on_mouse_up(
+                                                MouseButton::Left,
+                                                cx.listener(move |this, _, _, cx| {
+                                                    this.toggle_list_membership(list_id, geo_c.clone());
+                                                    cx.notify();
+                                                }),
+                                            ),
+                                    )
+                                    .into_any_element(),
+                            );
+                        }
+                        if members.is_empty() {
+                            members.push(
+                                small_text("This list is empty. Use + on a location below to add one.")
+                                    .into_any_element(),
+                            );
+                        }
+                        card_children.push(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .children(members)
+                                .into_any_element(),
+                        );
+                    }
+                    children.push(
+                        div()
+                            .w_full()
+                            .rounded(px(8.))
+                            .bg(rgb(BLUE_20))
+                            .flex()
+                            .flex_col()
+                            .children(card_children)
+                            .into_any_element(),
+                    );
+                    children.push(div().h(px(8.)).into_any_element());
+                }
+            }
+            children.push(
+                small_text("Click “+” on a location to add it to a list you are editing.")
+                    .into_any_element(),
+            );
+            children.push(div().h(px(10.)).into_any_element());
         }
 
-        // Countries / cities / relays.
+        // ---- All locations ----
         let Some(list) = self.relay_list.clone() else {
             children.push(small_text("Loading relay list from the daemon…").into_any_element());
             return self.location_scaffold(cx, children);
         };
 
-        let mut rendered_countries = 0usize;
+        children.push(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(10.))
+                .pb(px(8.))
+                .child(div().text_size(px(14.)).text_color(rgb(WHITE)).child("All locations"))
+                .child(div().flex_1().h(px(1.)).bg(a(WHITE, 0.2)))
+                .into_any_element(),
+        );
+
+        let mut rendered = 0usize;
         for country in &list.countries {
             let country_cities: Vec<_> = country
                 .cities
@@ -1707,7 +1947,7 @@ impl MullvadApp {
                             || city
                                 .relays
                                 .iter()
-                                .any(|r| r.hostname.to_lowercase().contains(&search))
+                                .any(|r| r.inner.hostname.to_lowercase().contains(&search))
                     }
                 })
                 .collect();
@@ -1717,186 +1957,339 @@ impl MullvadApp {
             let country_loc = LocationConstraint::Location(GeographicLocationConstraint::Country(
                 country.code.clone(),
             ));
-            let country_selected = self.is_selected(&country_loc);
-            let expanded = query_active || self.expanded_country.as_ref() == Some(&country.code);
-            let code = country.code.clone();
-            let label = country.name.clone();
-            let loc_c = country_loc.clone();
-            let mut row =
-                self.location_button_row(cx, &label, None, country_selected, move |this, cx| {
-                    this.set_location_constraint(loc_c.clone());
-                    this.go_back(cx);
-                });
-            // Expand/collapse toggle (chevron on the right side of the row).
-            let code2 = code.clone();
-            let toggle = div()
-                .id(sid(&format!("expand-{code}")))
-                .px(px(8.))
-                .cursor_pointer()
-                .child(
-                    icon(
-                        if expanded {
-                            "icon-chevron-up"
-                        } else {
-                            "icon-chevron-down"
-                        },
-                        px(20.),
-                    )
-                    .text_color(text_secondary()),
-                )
-                .on_mouse_up(
-                    MouseButton::Left,
-                    cx.listener(move |this, _, _, cx| {
-                        this.expanded_country = if this.expanded_country.as_deref() == Some(&code2)
-                        {
-                            None
-                        } else {
-                            Some(code2.clone())
-                        };
-                        cx.notify();
-                    }),
-                );
-            row = div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .child(div().flex_1().child(row))
-                .child(toggle)
-                .into_any_element();
-            if rendered_countries > 0 {
-                children.push(div().h(px(8.)).into_any_element());
-                children.push(divider().into_any_element());
-                children.push(div().h(px(2.)).into_any_element());
-            }
-            rendered_countries += 1;
-            children.push(row.into_any_element());
+            let country_selected = self.loc_selected(entry_mode, &country_loc);
+            let expanded =
+                query || self.expanded_country.as_ref() == Some(&country.code.to_string());
+            let code_s = country.code.to_string();
 
-            if expanded {
-                for (city_idx, city) in country_cities.iter().enumerate() {
-                    if city_idx > 0 {
-                        children.push(
-                            div()
-                                .pl(px(16.))
-                                .pr(px(8.))
-                                .child(divider())
-                                .into_any_element(),
-                        );
-                    }
-                    let city_loc = LocationConstraint::Location(
-                        GeographicLocationConstraint::City(country.code.clone(), city.code.clone()),
-                    );
-                    let city_selected = self.is_selected(&city_loc);
-                    let city_label = city.name.clone();
-                    let loc_c = city_loc.clone();
-                    children.push(
+            // Country header row (the whole row selects the country;
+            // chevron expands cities; + toggles list membership).
+            let header = {
+                let loc_c = country_loc.clone();
+                let mut hc: Vec<AnyElement> = vec![div()
+                    .id(sid(&format!("loc-country-{code_s}")))
+                    .flex_1()
+                    .min_w(px(0.))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.))
+                    .cursor_pointer()
+                    .child(if country_selected {
+                        icon("icon-checkmark", px(18.)).text_color(rgb(GREEN)).into_any_element()
+                    } else {
+                        div().w(px(18.)).into_any_element()
+                    })
+                    .child(
                         div()
-                            .pl(px(16.))
-                            .child(self.location_button_row(
-                                cx,
-                                &city_label,
-                                None,
-                                city_selected,
-                                move |this, cx| {
-                                    this.set_location_constraint(loc_c.clone());
-                                    this.go_back(cx);
-                                },
-                            ))
+                            .flex_1()
+                            .min_w(px(0.))
+                            .truncate()
+                            .text_size(px(15.))
+                            .text_color(rgb(if country_selected { GREEN } else { WHITE }))
+                            .child(country.name.clone()),
+                    )
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            this.set_location_constraint(loc_c.clone());
+                            this.go_back(cx);
+                        }),
+                    )
+                    .into_any_element()];
+                if let Some(list_id) = editing_list {
+                    let geo = GeographicLocationConstraint::Country(country.code.clone());
+                    let in_list = self
+                        .settings
+                        .as_ref()
+                        .and_then(|s| s.custom_lists.iter().find(|l| l.id() == list_id))
+                        .is_some_and(|l| self.geo_in_list(l, &geo));
+                    hc.push(
+                        div()
+                            .id(sid(&format!("loc-add-country-{code_s}")))
+                            .cursor_pointer()
+                            .child(
+                                icon(
+                                    if in_list {
+                                        "icon-checkmark"
+                                    } else {
+                                        "icon-add"
+                                    },
+                                    px(20.),
+                                )
+                                .text_color(if in_list { rgb(GREEN).into() } else { text_secondary() }),
+                            )
+                            .on_mouse_up(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, _, cx| {
+                                    this.toggle_list_membership(list_id, geo.clone());
+                                    cx.notify();
+                                }),
+                            )
                             .into_any_element(),
                     );
-                    // Edit-list membership toggle for this city.
+                }
+                let code2 = code_s.clone();
+                hc.push(
+                    div()
+                        .id(sid(&format!("loc-expand-{code_s}")))
+                        .cursor_pointer()
+                        .child(
+                            icon(
+                                if expanded {
+                                    "icon-chevron-up"
+                                } else {
+                                    "icon-chevron-down"
+                                },
+                                px(20.),
+                            )
+                            .text_color(text_secondary()),
+                        )
+                        .on_mouse_up(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, _, cx| {
+                                this.expanded_country =
+                                    if this.expanded_country.as_deref() == Some(code2.as_str()) {
+                                        None
+                                    } else {
+                                        Some(code2.clone())
+                                    };
+                                cx.notify();
+                            }),
+                        )
+                        .into_any_element(),
+                );
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.))
+                    .px(px(12.))
+                    .py(px(12.))
+                    .children(hc)
+                    .into_any_element()
+            };
+
+            let mut card_children: Vec<AnyElement> = vec![header];
+            if expanded {
+                card_children.push(div().mx(px(12.)).child(divider()).into_any_element());
+                for city in &country_cities {
+                    let city_loc = LocationConstraint::Location(
+                        GeographicLocationConstraint::City(
+                            country.code.clone(),
+                            city.code.clone(),
+                        ),
+                    );
+                    let city_selected = self.loc_selected(entry_mode, &city_loc);
+                    let loc_c = city_loc.clone();
+                    let mut crow: Vec<AnyElement> = vec![div()
+                        .id(sid(&format!(
+                            "loc-city-{}-{}",
+                            country.code, city.code
+                        )))
+                        .flex_1()
+                        .min_w(px(0.))
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(8.))
+                        .cursor_pointer()
+                        .child(if city_selected {
+                            icon("icon-checkmark", px(18.)).text_color(rgb(GREEN)).into_any_element()
+                        } else {
+                            div().w(px(18.)).into_any_element()
+                        })
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .truncate()
+                                .text_size(px(15.))
+                                .text_color(rgb(if city_selected { GREEN } else { WHITE }))
+                                .child(city.name.clone()),
+                        )
+                        .on_mouse_up(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, _, cx| {
+                                this.set_location_constraint(loc_c.clone());
+                                this.go_back(cx);
+                            }),
+                        )
+                        .into_any_element()];
                     if let Some(list_id) = editing_list {
-                        let in_list = self
-                            .settings
-                            .as_ref()
-                            .and_then(|s| s.custom_lists.iter().find(|l| l.id() == list_id))
-                            .is_some_and(|l| {
-                                l.locations.contains(&GeographicLocationConstraint::City(
-                                    country.code.clone(),
-                                    city.code.clone(),
-                                ))
-                            });
                         let geo = GeographicLocationConstraint::City(
                             country.code.clone(),
                             city.code.clone(),
                         );
-                        children.push(
+                        let in_list = self
+                            .settings
+                            .as_ref()
+                            .and_then(|s| s.custom_lists.iter().find(|l| l.id() == list_id))
+                            .is_some_and(|l| self.geo_in_list(l, &geo));
+                        crow.push(
                             div()
-                                .id(sid(&format!("toggle-city-{}-{}", country.code, city.code)))
-                                .ml(px(16.))
-                                .py(px(6.))
-                                .px(px(12.))
-                                .rounded(px(4.))
-                                .bg(if in_list { rgb(GREEN_40) } else { rgb(BLUE_20) })
-                                .text_size(px(13.))
+                                .id(sid(&format!(
+                                    "loc-add-city-{}-{}",
+                                    country.code, city.code
+                                )))
                                 .cursor_pointer()
-                                .child(if in_list {
-                                    "In list - tap to remove"
-                                } else {
-                                    "Add city to list"
-                                })
+                                .child(
+                                    icon(
+                                        if in_list {
+                                            "icon-checkmark"
+                                        } else {
+                                            "icon-add"
+                                        },
+                                        px(20.),
+                                    )
+                                    .text_color(if in_list {
+                                        rgb(GREEN).into()
+                                    } else {
+                                        text_secondary()
+                                    }),
+                                )
                                 .on_mouse_up(
                                     MouseButton::Left,
                                     cx.listener(move |this, _, _, cx| {
-                                        if let Some(settings) = this.settings.clone() {
-                                            if let Some(list) = settings
-                                                .custom_lists
-                                                .iter()
-                                                .find(|l| l.id() == list_id)
-                                                .cloned()
-                                            {
-                                                let mut updated = list;
-                                                if updated.locations.contains(&geo) {
-                                                    updated.locations.remove(&geo);
-                                                } else {
-                                                    updated.locations.insert(geo.clone());
-                                                }
-                                                this.send(DaemonCmd::UpdateCustomList(updated));
-                                            }
-                                        }
+                                        this.toggle_list_membership(list_id, geo.clone());
                                         cx.notify();
                                     }),
                                 )
                                 .into_any_element(),
                         );
                     }
-                    // Relays (only when searching, or under expanded city -
-                    // we show them when the country is expanded and the
-                    // city is the selected one or while searching).
-                    let show_relays = query_active;
-                    if show_relays {
-                        for relay in &city.relays {
-                            let host_loc = LocationConstraint::Location(
-                                GeographicLocationConstraint::Hostname(
-                                    country.code.clone(),
-                                    city.code.clone(),
-                                    relay.hostname.clone().into(),
-                                ),
-                            );
-                            let host_selected = self.is_selected(&host_loc);
-                            let host_label = relay.hostname.clone();
-                            let loc_c = host_loc.clone();
-                            children.push(
+                    card_children.push(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(6.))
+                            .pl(px(24.))
+                            .pr(px(12.))
+                            .py(px(10.))
+                            .children(crow)
+                            .into_any_element(),
+                    );
+                    // Servers in this city (pickable, official parity).
+                    for relay in &city.relays {
+                        let host_loc = LocationConstraint::Location(
+                            GeographicLocationConstraint::Hostname(
+                                country.code.clone(),
+                                city.code.clone(),
+                                relay.inner.hostname.clone().into(),
+                            ),
+                        );
+                        let host_selected = self.loc_selected(entry_mode, &host_loc);
+                        let loc_c = host_loc.clone();
+                        let host_label = relay.inner.hostname.clone();
+                        let mut srow: Vec<AnyElement> = vec![div()
+                            .id(sid(&format!(
+                                "loc-host-{}-{}-{}",
+                                country.code, city.code, host_label
+                            )))
+                            .flex_1()
+                            .min_w(px(0.))
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(8.))
+                            .cursor_pointer()
+                            .child(if host_selected {
+                                icon("icon-checkmark", px(16.)).text_color(rgb(GREEN)).into_any_element()
+                            } else {
+                                div().w(px(16.)).into_any_element()
+                            })
+                            .child(
                                 div()
-                                    .pl(px(32.))
-                                    .child(self.location_button_row(
-                                        cx,
-                                        &host_label,
-                                        None,
-                                        host_selected,
-                                        move |this, cx| {
-                                            this.set_location_constraint(loc_c.clone());
-                                            this.go_back(cx);
-                                        },
-                                    ))
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .truncate()
+                                    .text_size(px(14.))
+                                    .text_color(rgb(if host_selected {
+                                        GREEN
+                                    } else if relay.inner.active {
+                                        WHITE
+                                    } else {
+                                        RED
+                                    }))
+                                    .child(host_label.clone()),
+                            )
+                            .on_mouse_up(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, _, cx| {
+                                    this.set_location_constraint(loc_c.clone());
+                                    this.go_back(cx);
+                                }),
+                            )
+                            .into_any_element()];
+                        if let Some(list_id) = editing_list {
+                            let geo = GeographicLocationConstraint::Hostname(
+                                country.code.clone(),
+                                city.code.clone(),
+                                relay.inner.hostname.clone().into(),
+                            );
+                            let in_list = self
+                                .settings
+                                .as_ref()
+                                .and_then(|s| s.custom_lists.iter().find(|l| l.id() == list_id))
+                                .is_some_and(|l| self.geo_in_list(l, &geo));
+                            srow.push(
+                                div()
+                                    .id(sid(&format!(
+                                        "loc-add-host-{}-{}-{}",
+                                        country.code, city.code, host_label
+                                    )))
+                                    .cursor_pointer()
+                                    .child(
+                                        icon(
+                                            if in_list {
+                                                "icon-checkmark"
+                                            } else {
+                                                "icon-add"
+                                            },
+                                            px(18.),
+                                        )
+                                        .text_color(if in_list { rgb(GREEN).into() } else { text_secondary() }),
+                                    )
+                                    .on_mouse_up(
+                                        MouseButton::Left,
+                                        cx.listener(move |this, _, _, cx| {
+                                            this.toggle_list_membership(list_id, geo.clone());
+                                            cx.notify();
+                                        }),
+                                    )
                                     .into_any_element(),
                             );
                         }
+                        card_children.push(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(6.))
+                                .pl(px(56.))
+                                .pr(px(12.))
+                                .py(px(7.))
+                                .children(srow)
+                                .into_any_element(),
+                        );
                     }
                 }
             }
+            children.push(
+                div()
+                    .w_full()
+                    .rounded(px(8.))
+                    .bg(rgb(BLUE_20))
+                    .flex()
+                    .flex_col()
+                    .children(card_children)
+                    .into_any_element(),
+            );
+            children.push(div().h(px(8.)).into_any_element());
+            rendered += 1;
         }
-
-        if query_active && children.iter().all(|_| true) && list.countries.is_empty() {
+        if rendered == 0 {
             children.push(small_text("No locations match your search.").into_any_element());
         }
 
@@ -1933,52 +2326,6 @@ impl MullvadApp {
                     .child(self.location_search_input.clone()),
             )
             .child(self.page(cx, children))
-    }
-
-    fn location_button_row<F>(
-        &self,
-        cx: &mut Context<Self>,
-        label: &str,
-        subtitle: Option<String>,
-        selected: bool,
-        on_click: F,
-    ) -> AnyElement
-    where
-        F: Fn(&mut MullvadApp, &mut Context<MullvadApp>) + 'static,
-    {
-        let mut row = div()
-            .id(sid(&format!("loc-{label}")))
-            .w_full()
-            .flex()
-            .flex_row()
-            .items_center()
-            .justify_between()
-            .gap(px(10.))
-            .py(px(12.))
-            .px(px(8.))
-            .rounded(px(4.))
-            .cursor_pointer()
-            .hover(|s| s.bg(a(WHITE, 0.05)))
-            .child(
-                div()
-                    .text_size(px(15.))
-                    .text_color(rgb(if selected { CHALK } else { WHITE }))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(label.to_string()),
-            )
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(move |this, _, _, cx| {
-                    on_click(this, cx);
-                }),
-            );
-        if let Some(sub) = subtitle {
-            row = row.child(small_text(sub));
-        }
-        if selected {
-            row = row.child(icon("icon-checkmark-circle", px(20.)).text_color(rgb(GREEN)));
-        }
-        row.into_any_element()
     }
 
     // ---------- Filter ----------

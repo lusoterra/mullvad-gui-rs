@@ -53,7 +53,6 @@ pub enum DaemonCmd {
     SetDaita(mullvad_types::wireguard::DaitaSettings),
     SetWireguardMtu(Option<u16>),
     SetDnsOptions(DnsOptions),
-    SetEnableRecents(bool),
     SetRelayOverride(RelayOverride),
     ClearRelayOverrides,
     ApplyJsonSettings(String),
@@ -465,13 +464,6 @@ async fn execute(
         }
         DaemonCmd::SetWireguardMtu(v) => fire!(client.set_wireguard_mtu(v), "WireGuard MTU"),
         DaemonCmd::SetDnsOptions(v) => fire!(client.set_dns_options(v), "DNS options"),
-        DaemonCmd::SetEnableRecents(v) => match raw_set_enable_recents(v).await {
-            Ok(()) => Ok(()),
-            Err(msg) => {
-                let _ = event_tx.send(UiEvent::CommandError(msg));
-                Err(false)
-            }
-        },
         DaemonCmd::SetRelayOverride(o) => fire!(client.set_relay_override(o), "Server IP override"),
         DaemonCmd::ClearRelayOverrides => {
             fire!(
@@ -659,14 +651,6 @@ async fn raw_client() -> Option<mullvad_management_interface::ManagementServiceC
     mullvad_management_interface::new_management_service_client()
         .await
         .ok()
-}
-
-async fn raw_set_enable_recents(enabled: bool) -> Result<(), String> {
-    let mut raw = raw_client().await.ok_or("No daemon connection")?;
-    raw.set_enable_recents(enabled)
-        .await
-        .map_err(|e| format!("Set recents: {e}"))?;
-    Ok(())
 }
 
 async fn raw_clear_migration() -> Result<(), String> {

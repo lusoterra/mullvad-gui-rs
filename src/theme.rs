@@ -33,6 +33,7 @@ pub const NEW_RED: u32 = 0xEB5D40;
 pub const RED_80: u32 = 0xBB3C3B;
 pub const RED_40: u32 = 0x6A3540;
 
+#[allow(dead_code)]
 pub const YELLOW: u32 = 0xFFD524;
 pub const FUR: u32 = 0xD2943B;
 
