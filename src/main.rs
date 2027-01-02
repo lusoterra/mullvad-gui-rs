@@ -701,6 +701,13 @@ fn main() {
         }));
     }
 
+    // Warm the globe caches (texture decode, strip parsing) off the UI
+    // thread so the first frame is not paying for them.
+    std::thread::Builder::new()
+        .name("globe-warmup".into())
+        .spawn(|| crate::globe::warmup())
+        .ok();
+
     let args: Vec<String> = std::env::args().collect();
     let start_minimized_arg = args.iter().any(|a| a == "--minimized" || a == "-m");
 

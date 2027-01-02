@@ -149,22 +149,76 @@ pub fn spawn_bridge() -> (CmdTx, EventRx) {
     (cmd_tx, event_rx)
 }
 
+/// Last full snapshot from the daemon, kept so a freshly (re)created
+/// window can be re-synced instantly instead of paying another set of
+/// RPCs (the relay list fetch alone used to delay the first
+/// "connected" paint on every open).
+#[derive(Clone, Default)]
+struct SnapshotCache {
+    tunnel: Option<mullvad_types::states::TunnelState>,
+    device: Option<DeviceState>,
+    settings: Option<mullvad_types::settings::Settings>,
+    relay_list: Option<mullvad_types::relay_list::RelayList>,
+    account_history: Option<Option<String>>,
+}
+
+impl SnapshotCache {
+    fn note(&mut self, event: &DaemonEvent) {
+        match event {
+            DaemonEvent::TunnelState(s) => self.tunnel = Some(s.clone()),
+            DaemonEvent::Settings(s) => self.settings = Some(s.clone()),
+            DaemonEvent::RelayList(l) => self.relay_list = Some(l.clone()),
+            DaemonEvent::Device(ev) => self.device = Some(ev.new_state.clone()),
+            _ => {}
+        }
+    }
+
+    fn send_cached(&self, event_tx: &mpsc::UnboundedSender<UiEvent>) {
+        self.send_contents(event_tx);
+    }
+
+    fn send_contents(&self, event_tx: &mpsc::UnboundedSender<UiEvent>) {
+        // Priority order: tunnel state + device first (they decide the
+        // connected screen), the big relay list last.
+        if let Some(s) = &self.tunnel {
+            let _ = event_tx.send(UiEvent::Daemon(DaemonEvent::TunnelState(s.clone())));
+        }
+        if let Some(d) = &self.device {
+            let _ = event_tx.send(UiEvent::Daemon(DaemonEvent::Device(
+                mullvad_types::device::DeviceEvent {
+                    cause: mullvad_types::device::DeviceEventCause::Updated,
+                    new_state: d.clone(),
+                },
+            )));
+        }
+        if let Some(s) = &self.settings {
+            let _ = event_tx.send(UiEvent::Daemon(DaemonEvent::Settings(s.clone())));
+        }
+        if let Some(l) = &self.relay_list {
+            let _ = event_tx.send(UiEvent::Daemon(DaemonEvent::RelayList(l.clone())));
+        }
+        if let Some(h) = &self.account_history {
+            let _ = event_tx.send(UiEvent::AccountHistory(Ok(h.clone())));
+        }
+    }
+}
+
 /// Fetch the full daemon state snapshot and deliver it as ordinary daemon
-/// events. Used on (re)connect and when a fresh window is (re)created.
+/// events. Used on (re)connect. Order matters: tunnel state and device
+/// state go out first so the window can show the connected main screen
+/// immediately; the relay list (by far the largest payload) goes out
+/// last instead of gating the device event behind it.
 async fn send_snapshot(
     client: &mut MullvadProxyClient,
     event_tx: &mpsc::UnboundedSender<UiEvent>,
+    cache: &mut SnapshotCache,
 ) {
     if let Ok(state) = client.get_tunnel_state().await {
+        cache.tunnel = Some(state.clone());
         let _ = event_tx.send(UiEvent::Daemon(DaemonEvent::TunnelState(state)));
     }
-    if let Ok(settings) = client.get_settings().await {
-        let _ = event_tx.send(UiEvent::Daemon(DaemonEvent::Settings(settings)));
-    }
-    if let Ok(list) = client.get_relay_locations().await {
-        let _ = event_tx.send(UiEvent::Daemon(DaemonEvent::RelayList(list)));
-    }
     if let Ok(device) = client.get_device().await {
+        cache.device = Some(device.clone());
         let _ = event_tx.send(UiEvent::Daemon(DaemonEvent::Device(
             mullvad_types::device::DeviceEvent {
                 cause: mullvad_types::device::DeviceEventCause::Updated,
@@ -172,9 +226,19 @@ async fn send_snapshot(
             },
         )));
     }
+    if let Ok(settings) = client.get_settings().await {
+        cache.settings = Some(settings.clone());
+        let _ = event_tx.send(UiEvent::Daemon(DaemonEvent::Settings(settings)));
+    }
+    if let Ok(list) = client.get_relay_locations().await {
+        cache.relay_list = Some(list.clone());
+        let _ = event_tx.send(UiEvent::Daemon(DaemonEvent::RelayList(list)));
+    }
     match client.get_account_history().await {
         Ok(h) => {
-            let _ = event_tx.send(UiEvent::AccountHistory(Ok(h.map(|a| a.to_string()))));
+            let h = h.map(|a| a.to_string());
+            cache.account_history = Some(h.clone());
+            let _ = event_tx.send(UiEvent::AccountHistory(Ok(h)));
         }
         Err(e) => {
             let _ = event_tx.send(UiEvent::AccountHistory(Err(err_string(&e))));
@@ -210,7 +274,8 @@ async fn run(
 
         let _ = event_tx.send(UiEvent::DaemonConnected);
 
-        send_snapshot(&mut client, &event_tx).await;
+        let mut cache = SnapshotCache::default();
+        send_snapshot(&mut client, &event_tx, &mut cache).await;
         // Raw-client extras that MullvadProxyClient does not wrap.
         {
             let tx = event_tx.clone();
@@ -243,6 +308,7 @@ async fn run(
                 ev = stream.next() => {
                     match ev {
                         Some(Ok(event)) => {
+                            cache.note(&event);
                             let _ = event_tx.send(UiEvent::Daemon(event));
                         }
                         Some(Err(e)) => {
@@ -261,7 +327,7 @@ async fn run(
                 }
                 cmd = cmd_rx.recv() => {
                     let Some(cmd) = cmd else { return };
-                    match execute(&mut client, cmd, &event_tx).await {
+                    match execute(&mut client, cmd, &event_tx, &mut cache).await {
                         Ok(()) => {}
                         Err(conn_lost) if conn_lost => {
                             continue 'reconnect;
@@ -281,6 +347,7 @@ async fn execute(
     client: &mut MullvadProxyClient,
     cmd: DaemonCmd,
     event_tx: &mpsc::UnboundedSender<UiEvent>,
+    cache: &mut SnapshotCache,
 ) -> Result<(), bool> {
     macro_rules! fire {
         ($expr:expr, $ctx:expr) => {
@@ -559,7 +626,15 @@ async fn execute(
             Ok(())
         }
         DaemonCmd::RefreshSnapshot => {
-            send_snapshot(client, event_tx).await;
+            // A fresh window just wants the last known state: resend the
+            // cached snapshot instantly when we have one (the common
+            // case - the bridge already fetched it on connect), and only
+            // pay for fresh RPCs before the first snapshot completes.
+            if cache.tunnel.is_some() {
+                cache.send_cached(event_tx);
+            } else {
+                send_snapshot(client, event_tx, cache).await;
+            }
             Ok(())
         }
     }

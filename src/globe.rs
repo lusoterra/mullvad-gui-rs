@@ -302,6 +302,18 @@ struct LandTexture {
     rgba: Vec<u8>,
 }
 
+/// Decode the land texture and parse the coastline/border strips (plus
+/// their visibility caps) on a background thread at startup, so the
+/// first frame does not stall the UI thread on PNG decoding and strip
+/// parsing.
+pub fn warmup() {
+    let _ = land_texture();
+    let _ = crate::map::coastlines();
+    let _ = crate::map::country_borders();
+    let _ = coast_caps();
+    let _ = border_caps();
+}
+
 fn land_texture() -> &'static LandTexture {
     static TEX: OnceLock<LandTexture> = OnceLock::new();
     TEX.get_or_init(|| {
