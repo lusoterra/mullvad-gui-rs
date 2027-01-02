@@ -817,35 +817,43 @@ pub fn globe_overlay(
             }
 
             // Hop arcs (under the markers), split into visible runs.
+            // Each segment is stroked with a width that tapers at the
+            // ends and alpha that fades in/out at the endpoints, so
+            // the trace dissolves into its markers instead of stopping
+            // abruptly mid-ocean (the hard cut look at the horizon).
             for (from, to) in &hops {
                 let pts = arc_points(*from, *to, 64);
-                let mut run: Vec<Point<Pixels>> = Vec::new();
-                let mut flush = |run: &mut Vec<Point<Pixels>>| {
-                    if run.len() >= 2 {
-                        // Glow underlay + bright core: reads as a raised
-                        // 3D trace above the surface.
-                        for (width, alpha) in [(px(5.5), 0.16f32), (px(2.2), 0.85f32)] {
-                            let mut b = PathBuilder::stroke(width);
-                            b.move_to(run[0]);
-                            for p in &run[1..] {
-                                b.line_to(*p);
-                            }
-                            if let Ok(path) = b.build() {
-                                let mut col: gpui::Hsla = rgb(theme::WHITE).into();
-                                col.a = alpha;
-                                window.paint_path(path, col);
-                            }
+                let proj_pts: Vec<Option<Point<Pixels>>> =
+                    pts.iter().map(|p| proj.project(*p)).collect();
+                let n = proj_pts.len();
+                let paint_seg = |window: &mut gpui::Window, a: Point<Pixels>, b: Point<Pixels>, t0: f32, t1: f32| {
+                    let tm = (t0 + t1) * 0.5;
+                    let edge = tm.min(1.0 - tm);
+                    let taper = (edge / 0.18).clamp(0.0, 1.0);
+                    let core_w = px(0.6 + 1.6 * taper);
+                    let glow_w = px(1.5 + 4.0 * taper);
+                    for (w, alpha) in [(glow_w, 0.16f32), (core_w, 0.85f32)] {
+                        let mut pb = PathBuilder::stroke(w);
+                        pb.move_to(a);
+                        pb.line_to(b);
+                        if let Ok(path) = pb.build() {
+                            let mut col: gpui::Hsla = rgb(theme::WHITE).into();
+                            col.a = alpha * (0.25 + 0.75 * taper);
+                            window.paint_path(path, col);
                         }
                     }
-                    run.clear();
                 };
-                for p in &pts {
-                    match proj.project(*p) {
-                        Some(sp) => run.push(sp),
-                        None => flush(&mut run),
+                for i in 0..n.saturating_sub(1) {
+                    if let (Some(a), Some(b)) = (proj_pts[i], proj_pts[i + 1]) {
+                        paint_seg(
+                            window,
+                            a,
+                            b,
+                            i as f32 / (n - 1) as f32,
+                            (i + 1) as f32 / (n - 1) as f32,
+                        );
                     }
                 }
-                flush(&mut run);
             }
 
             for marker in &markers {

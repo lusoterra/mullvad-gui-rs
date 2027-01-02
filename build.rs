@@ -106,42 +106,6 @@ fn main() {
         }
     }
 
-    // Antarctica: upstream's land triangles stop at -58.5 degrees and
-    // have no Antarctic continent at all. Fill everything south of a
-    // coarse coastline polyline (lon, lat) so the south polar cap is
-    // present on the globe; the vector coast stroke for it is emitted
-    // with the coastline strips below.
-    const ANTARCTICA: &[(f64, f64)] = &[
-        (-180.0, -67.0), (-165.0, -71.0), (-150.0, -72.5), (-135.0, -73.0),
-        (-120.0, -73.5), (-105.0, -72.5), (-90.0, -71.0), (-75.0, -68.0),
-        (-65.0, -64.0), (-58.0, -63.0), (-50.0, -61.5), (-40.0, -62.5),
-        (-30.0, -64.0), (-20.0, -68.0), (-10.0, -69.5), (0.0, -70.0),
-        (15.0, -69.5), (30.0, -69.0), (45.0, -68.0), (60.0, -67.0),
-        (75.0, -66.5), (90.0, -66.8), (105.0, -66.5), (120.0, -66.0),
-        (135.0, -65.0), (150.0, -64.0), (165.0, -65.0), (180.0, -67.0),
-    ];
-    {
-        let coast_lat_at = |lon: f64| -> f64 {
-            for w in ANTARCTICA.windows(2) {
-                let (x0, y0) = w[0];
-                let (x1, y1) = w[1];
-                if lon >= x0 && lon <= x1 {
-                    let t = (lon - x0) / (x1 - x0);
-                    return y0 + t * (y1 - y0);
-                }
-            }
-            ANTARCTICA[ANTARCTICA.len() - 1].1
-        };
-        for x in 0..W {
-            let lon = x as f64 / W as f64 * 360.0 - 180.0;
-            let coast = coast_lat_at(lon);
-            let y0 = (((90.0 - coast) / 180.0 * H as f64).ceil() as i32).clamp(0, H as i32);
-            for y in y0..H as i32 {
-                img.put_pixel(x, y as u32, image::Rgba(LAND));
-            }
-        }
-    }
-
     // Coastline outline: darken land pixels that touch ocean so borders
     // read crisply on both the 2D map and the globe (the official
     // renderer draws contour lines along the coast).
@@ -271,70 +235,12 @@ fn main() {
                 strips.push(strip);
             }
         }
-        // Antarctica coast: densify the coarse polyline used for the
-        // raster fill and emit it as bounded strips (shared split
-        // vertices, like the triangle coast above).
-        let mut ant_strips: Vec<Vec<[f32; 3]>> = Vec::new();
-        {
-            let mut pts: Vec<[f32; 3]> = Vec::new();
-            let to_vec = |lon: f64, lat: f64| -> [f32; 3] {
-                let phi = (lat as f32).to_radians();
-                let theta = (lon as f32).to_radians();
-                [phi.cos() * theta.sin(), phi.sin(), phi.cos() * theta.cos()]
-            };
-            let n = ANTARCTICA.len();
-            for i in 0..n {
-                let (x0, y0) = ANTARCTICA[i];
-                let (mut x1, y1) = ANTARCTICA[(i + 1) % n];
-                if x1 < x0 {
-                    x1 += 360.0;
-                }
-                let steps = (((x1 - x0).abs().max((y1 - y0).abs()) / 1.5).ceil() as usize).max(1);
-                for k in 0..steps {
-                    let t = k as f64 / steps as f64;
-                    pts.push(to_vec(x0 + t * (x1 - x0), y0 + t * (y1 - y0)));
-                }
-            }
-            pts.push(pts[0]);
-            let mut run: Vec<[f32; 3]> = Vec::new();
-            let mut arc = 0.0f32;
-            for w in pts.windows(2) {
-                let (a, b) = (w[0], w[1]);
-                let step = ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt();
-                if arc + step > MAX_ARC && run.len() >= 2 {
-                    ant_strips.push(std::mem::take(&mut run));
-                    run.push(a);
-                    arc = 0.0;
-                }
-                run.push(b);
-                arc += step;
-            }
-            if run.len() >= 2 {
-                ant_strips.push(run);
-            }
-        }
-        let total_points: usize = strips.iter().map(|s| s.len()).sum();
-        eprintln!(
-            "coastlines: {} strips, {} points ({} boundary edges), {} antarctica strips",
-            strips.len(),
-            total_points,
-            boundary.len(),
-            ant_strips.len()
-        );
         let mut blob: Vec<u8> = Vec::new();
-        blob.extend_from_slice(&((strips.len() + ant_strips.len()) as u32).to_le_bytes());
+        blob.extend_from_slice(&(strips.len() as u32).to_le_bytes());
         for strip in &strips {
             blob.extend_from_slice(&(strip.len() as u32).to_le_bytes());
             for &vi in strip {
                 for c in positions_xyz[vi as usize] {
-                    blob.extend_from_slice(&c.to_le_bytes());
-                }
-            }
-        }
-        for strip in &ant_strips {
-            blob.extend_from_slice(&(strip.len() as u32).to_le_bytes());
-            for p in strip {
-                for c in p {
                     blob.extend_from_slice(&c.to_le_bytes());
                 }
             }

@@ -261,6 +261,7 @@ pub struct MullvadApp {
     /// stays as it was instead of springing back to expanded.
     pub map_left_window: bool,
     pub panel_bounds: Option<Bounds<Pixels>>,
+
     /// City lat/lon currently under the cursor (marker grows + pointer
     /// cursor); widened hitbox vs. the drawn dot.
     pub hover_city: Option<(f64, f64)>,
@@ -1548,7 +1549,6 @@ impl MullvadApp {
                 self.tunnel_state.clone(),
                 self.settings.clone(),
                 self.relay_list.clone(),
-                self.screen.clone(),
                 self.offline_location,
                 self.feature_indicators.clone(),
                 (self.map_center_lat, self.map_center_lon, self.map_zoom),

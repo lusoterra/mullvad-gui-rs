@@ -470,10 +470,17 @@ impl MullvadApp {
         };
         for country in &list.countries {
             for city in &country.cities {
+                // A city whose relays are all inactive is marked red.
+                let all_down = !city.relays.is_empty()
+                    && city.relays.iter().all(|r| !r.inner.active);
                 markers.push(CityMarker {
                     lat: city.latitude,
                     lon: city.longitude,
-                    kind: MarkerKind::City,
+                    kind: if all_down {
+                        MarkerKind::CityDown
+                    } else {
+                        MarkerKind::City
+                    },
                 });
             }
         }
@@ -649,16 +656,7 @@ impl MullvadApp {
                 .flex_row()
                 .items_center()
                 .gap(px(10.))
-                .child(
-                    div()
-                        .size(px(48.))
-                        .rounded_full()
-                        .bg(a(0x000000, 0.35))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(img("images/logo-icon.png").size(px(38.))),
-                )
+                .child(div().size(px(44.)).child(img("images/logo-icon.png").size_full()))
                 .child(
                     div()
                         .flex_1()

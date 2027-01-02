@@ -18,6 +18,8 @@ pub const CENTER_Y_FRAC: f32 = 0.38;
 pub enum MarkerKind {
     /// Ordinary relay city dot.
     City,
+    /// Every relay in the city is inactive: red dot.
+    CityDown,
     /// Selected exit location.
     Selected,
     /// Current (connected/connecting) endpoint location.
@@ -167,6 +169,17 @@ pub(crate) fn paint_marker(
                 None,
             );
         }
+        MarkerKind::CityDown => {
+            let r = px(2.6 * scale);
+            paint_circle(
+                window,
+                center,
+                r,
+                Some(alpha_col(theme::MARKER_UNSECURE, 0.85)),
+                Some(px(1.0)),
+                Some(alpha_col(theme::WHITE, 0.5)),
+            );
+        }
         MarkerKind::City => {
             // Quiet dot: ordinary cities stay subtle so the emphasized
             // markers dominate (official desktop globe shows one marker).
@@ -310,8 +323,11 @@ pub fn country_borders() -> &'static [Vec<crate::globe::Vec3>] {
 pub fn bounds_canvas(bounds_out: WeakEntity<MullvadApp>) -> Canvas<()> {
     canvas(
         move |bounds, _window, cx| {
-            let _ = bounds_out.update(cx, |this, _| {
-                this.panel_bounds = Some(bounds);
+            let _ = bounds_out.update(cx, |this, cx| {
+                if this.panel_bounds != Some(bounds) {
+                    this.panel_bounds = Some(bounds);
+                    cx.notify();
+                }
             });
         },
         |_, _, _, _| {},

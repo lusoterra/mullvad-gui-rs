@@ -724,22 +724,29 @@ impl MullvadApp {
 
         // WireGuard key rotation
         children.push(section_title("WireGuard key").into_any_element());
-        match &self.wireguard_key {
-            Some(key) => {
-                children.push(small_text("Public key:").into_any_element());
-                children.push(
+        let key_card = div()
+            .w_full()
+            .rounded(px(8.))
+            .bg(rgb(BLUE_20))
+            .px(px(16.))
+            .py(px(12.))
+            .flex()
+            .flex_col()
+            .gap(px(4.));
+        let key_card = match &self.wireguard_key {
+            Some(key) => key_card
+                .child(small_text("Public key:"))
+                .child(
                     div()
                         .text_size(px(12.))
+                        .line_height(px(17.))
                         .text_color(rgb(CHALK))
-                        .child(key.key.to_base64())
-                        .into_any_element(),
-                );
-                children.push(
-                    small_text(format!("Created {}", fmt_date(&key.created))).into_any_element(),
-                );
-            }
-            None => children.push(small_text("Loading key…").into_any_element()),
-        }
+                        .child(key.key.to_base64()),
+                )
+                .child(small_text(format!("Created {}", fmt_date(&key.created)))),
+            None => key_card.child(small_text("Loading key…")),
+        };
+        children.push(key_card.into_any_element());
         let rotation = s.tunnel_options.wireguard.rotation_interval;
         let rotation_desc = match &rotation {
             Some(iv) => format!("Rotate every {} days", iv.as_duration().as_secs() / 86400),
@@ -1458,16 +1465,17 @@ impl MullvadApp {
                 app.exec.to_lowercase().contains(p) || app.name.to_lowercase().contains(p)
             });
             let app_name = app.name.clone();
-            let app_exec = app.exec.clone();
             let mut row = div()
                 .w_full()
+                .rounded(px(8.))
+                .bg(rgb(BLUE_20))
                 .relative()
                 .flex()
                 .flex_row()
                 .items_center()
                 .gap(px(10.))
                 .py(px(8.))
-                .px(px(8.));
+                .px(px(12.));
             if let Some(icon_path) = &app.icon_path {
                 row = row.child(img(icon_path.clone()).size(px(28.)));
             } else {
@@ -1505,26 +1513,27 @@ impl MullvadApp {
                             }),
                     ),
             );
-            // Gradient fade so long names dissolve under the Launch button
-            // (which sits on top of the text, like in the official client).
+            // Fade long names out BEFORE the button starts: the
+            // gradient strip ends where the Launch pill begins, so the
+            // text dissolves into the card instead of sliding under
+            // the button.
             row = row.child(
                 div()
                     .absolute()
-                    .right_0()
+                    .right(px(96.))
                     .top_0()
                     .bottom_0()
-                    .w(px(120.))
+                    .w(px(48.))
                     .bg(linear_gradient(
                         90.,
-                        linear_color_stop(Hsla::from(rgb(DARK_BLUE)).alpha(0.), 0.),
-                        linear_color_stop(Hsla::from(rgb(DARK_BLUE)).alpha(1.), 1.),
+                        linear_color_stop(Hsla::from(rgb(BLUE_20)).alpha(0.), 0.),
+                        linear_color_stop(Hsla::from(rgb(BLUE_20)).alpha(1.), 1.),
                     )),
             );
-            // Launch button (absolute, on top of the fading text)
             let launch_app = crate::linux::DesktopApp {
                 id: app.id.clone(),
                 name: app.name.clone(),
-                exec: app_exec.clone(),
+                exec: app.exec.clone(),
                 icon: app.icon.clone(),
                 icon_path: app.icon_path.clone(),
                 path: app.path.clone(),
@@ -1533,20 +1542,22 @@ impl MullvadApp {
                 div()
                     .id(sid(&format!("split-launch-{}", app.id)))
                     .absolute()
-                    .right(px(8.))
+                    .right(px(12.))
                     .top_0()
                     .bottom_0()
                     .flex()
                     .items_center()
                     .child(
                         div()
-                            .px(px(10.))
+                            .px(px(12.))
                             .py(px(6.))
-                            .rounded(px(4.))
+                            .rounded_full()
                             .bg(rgb(GREEN_80))
                             .text_size(px(13.))
+                            .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(WHITE))
                             .cursor_pointer()
+                            .hover(|s| s.opacity(0.85))
                             .child(self.tr("Launch"))
                             .on_mouse_up(
                                 MouseButton::Left,
@@ -1575,7 +1586,6 @@ impl MullvadApp {
             );
             let _ = app_name;
             children.push(row.into_any_element());
-            children.push(divider().into_any_element());
         }
 
         // Browse for a binary

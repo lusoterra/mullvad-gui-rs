@@ -95,7 +95,6 @@ pub struct WindowCache {
     tunnel_state: Option<mullvad_types::states::TunnelState>,
     settings: Option<mullvad_types::settings::Settings>,
     relay_list: Option<mullvad_types::relay_list::RelayList>,
-    screen: app::Screen,
     offline_location: Option<(f64, f64)>,
     feature_indicators: Option<mullvad_types::features::FeatureIndicators>,
     map_center: (f64, f64, f64),
@@ -393,7 +392,6 @@ impl WindowCache {
         tunnel_state: Option<mullvad_types::states::TunnelState>,
         settings: Option<mullvad_types::settings::Settings>,
         relay_list: Option<mullvad_types::relay_list::RelayList>,
-        screen: app::Screen,
         offline_location: Option<(f64, f64)>,
         feature_indicators: Option<mullvad_types::features::FeatureIndicators>,
         map_center: (f64, f64, f64),
@@ -403,7 +401,6 @@ impl WindowCache {
             tunnel_state,
             settings,
             relay_list,
-            screen,
             offline_location,
             feature_indicators,
             map_center,
@@ -570,7 +567,11 @@ fn open_main_window(cx: &mut App) {
                 this.tunnel_state = c.tunnel_state;
                 this.settings = c.settings;
                 this.relay_list = c.relay_list;
-                this.screen = c.screen;
+                // Reopening always lands on the main screen, wherever
+                // the window was closed from (like the official
+                // client's tray popup).
+                this.screen = app::Screen::Main;
+                this.history.clear();
                 this.offline_location = c.offline_location;
                 this.feature_indicators = c.feature_indicators;
                 this.tray_frame = this.tray_target_frame();
