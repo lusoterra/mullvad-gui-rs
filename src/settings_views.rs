@@ -119,19 +119,26 @@ impl MullvadApp {
             Some(self.current_api_method_name()),
             Screen::ApiAccessMethods,
         ));
-        children.push(div().h(px(16.)).into_any_element());
-        children.push(
-            button(
-                cx,
-                "settings-quit",
-                &self.tr("Disconnect & quit"),
-                BtnKind::Danger,
-                true,
-                handler(|this, _, cx| this.quit_disconnect(cx)),
-            )
-            .into_any_element(),
-        );
-        self.scaffold(cx, &self.tr("Settings"), children)
+        // Disconnect & quit pinned to the bottom of the screen (like
+        // the official client's footer action) instead of floating
+        // under the cards wherever the page content happens to end.
+        let quit_btn = button(
+            cx,
+            "settings-quit",
+            &self.tr("Disconnect & quit"),
+            BtnKind::Danger,
+            true,
+            handler(|this, _, cx| this.quit_disconnect(cx)),
+        )
+        .into_any_element();
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(rgb(DARK_BLUE))
+            .child(screen_header(cx, &self.tr("Settings"), true, None, None))
+            .child(self.page(cx, children))
+            .child(div().px(px(16.)).pt(px(8.)).pb(px(16.)).child(quit_btn))
     }
 
     pub fn interface_settings_view(&mut self, cx: &mut Context<Self>) -> Div {

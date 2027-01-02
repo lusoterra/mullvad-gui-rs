@@ -147,7 +147,8 @@ pub fn button(
     .into_any_element()
 }
 
-/// Compact variant of `button` (38px), used in the connection panel.
+/// Compact variant of `button` (32px, matching the panel MultiButton
+/// height), used for Connect/Disconnect in the connection panel.
 pub fn button_sm(
     cx: &mut Context<MullvadApp>,
     id: &str,
@@ -165,12 +166,12 @@ pub fn button_sm(
     let mut el = div()
         .id(sid(id))
         .w_full()
-        .h(px(42.))
+        .h(px(32.))
         .rounded(px(4.))
         .flex()
         .items_center()
         .justify_center()
-        .text_size(px(14.))
+        .text_size(px(13.))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(rgb(fg))
         .bg(rgb(bg));
